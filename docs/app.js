@@ -909,3 +909,173 @@ async function submitBku() {
   }
 }
 
+// ============================================================================
+// LANGKAH 3: PARSER SPTJM & VERIFIKASI
+// ============================================================================
+async function handleSptjmFile(file) {
+  if (!file) return;
+  const statusEl = document.getElementById('sptjm-file-status');
+  statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Membaca dokumen SPTJM (teks/OCR)...';
+
+  try {
+    let text = '';
+    if (file.type === 'application/pdf') {
+      const { pages } = await extractPdfLines(file);
+      text = pages.map(p => p.rawText).join('\n');
+      if (text.trim().length < 100 && pages.length > 0) {
+        const ocrParts = [];
+        for (let idx = 0; idx < pages.length; idx++) {
+          statusEl.innerHTML = `<span class="spinner align-middle mr-2"></span> PDF SPTJM terdeteksi sebagai pindaian. Menjalankan OCR halaman ${idx + 1} dari ${pages.length}...`;
+          ocrParts.push(await runOcrOnPdfPage(pages[idx].pageObj));
+        }
+        text = ocrParts.join('\n');
+      }
+    } else {
+      statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Menjalankan OCR pada gambar SPTJM...';
+      const res = await Tesseract.recognize(file, 'ind+eng');
+      text = res.data.text || '';
+    }
+
+    const extractNum = (regex) => {
+      const m = text.match(regex);
+      return m ? parseIndoNumber(m[1]) : 0;
+    };
+
+    document.getElementById('sptjm-saldo-awal').value = extractNum(/Saldo\s+Awal[^\d]*([\d.,]+)/i);
+    document.getElementById('sptjm-tahap1').value = extractNum(/Tahap\s*(?:I\b|1)[^\d]*([\d.,]+)/i);
+    document.getElementById('sptjm-tahap2').value = extractNum(/Tahap\s*(?:II\b|2)[^\d]*([\d.,]+)/i);
+    document.getElementById('sptjm-operasi').value = extractNum(/Belanja\s+Operasi[^\d]*([\d.,]+)/i);
+    document.getElementById('sptjm-modal').value = extractNum(/Belanja\s+Modal[^\d]*([\d.,]+)/i);
+    document.getElementById('sptjm-tunai').value = extractNum(/(?:Sisa\s+)?Kas\s+Tunai[^\d]*([\d.,]+)/i);
+    document.getElementById('sptjm-bank').value = extractNum(/(?:Sisa\s+)?(?:di\s+|Kas\s+)?Bank[^\d]*([\d.,]+)/i);
+
+    statusEl.textContent = `Pembacaan ${file.name} selesai. Silakan periksa & sesuaikan angka di bawah jika tertimpa cap/stempel.`;
+  } catch (err) {
+    statusEl.textContent = 'Gagal membaca SPTJM: ' + err.message;
+    showToast('Error OCR SPTJM: ' + err.message, 'error');
+  }
+}
+
+async function submitSptjm() {
+  const btn = document.getElementById('btn-verify-sptjm');
+  btn.disabled = true;
+  btn.textContent = 'Mencocokkan dengan GABUNGAN...';
+
+  const payload = {
+    tahun: document.getElementById('sptjm-tahun').value,
+    bulanIdx: Number(document.getElementById('sptjm-bulan').value),
+    saldoAwal: Number(document.getElementById('sptjm-saldo-awal').value || 0),
+    tahap1: Number(document.getElementById('sptjm-tahap1').value || 0),
+    tahap2: Number(document.getElementById('sptjm-tahap2').value || 0),
+    belanjaOperasi: Number(document.getElementById('sptjm-operasi').value || 0),
+    belanjaModal: Number(document.getElementById('sptjm-modal').value || 0),
+    sisaTunai: Number(document.getElementById('sptjm-tunai').value || 0),
+    sisaBank: Number(document.getElementById('sptjm-bank').value || 0)
+  };
+
+  try {
+    const res = await callGasApi('verifySptjm', { sessionUser: STATE.user, payload });
+    if (!res.success) return showToast(res.message, 'error');
+    showToast(res.message, res.status === 'Sama' ? 'success' : 'error');
+
+    document.getElementById('sptjm-result-card').classList.remove('hidden');
+    const badge = document.getElementById('sptjm-status-badge');
+    badge.className = 'badge ' + (res.status === 'Sama' ? 'badge-green' : 'badge-red');
+    badge.textContent = res.status;
+
+    const c = res.comparison;
+    const rows = [
+      ['Belanja Operasi (BBJ 5.1.02)', c.operasi],
+      ['Belanja Modal (BMA 5.2.02 + BML 5.2.05)', c.modal],
+      ['Sisa Kas Tunai', c.tunai],
+      ['Sisa di Bank', c.bank]
+    ];
+    document.getElementById('sptjm-diff-tbody').innerHTML = rows.map(([label, d]) => `
+      <tr>
+        <td class="font-medium">${label}</td>
+        <td class="num">${fmtRp(d.sptjm)}</td>
+        <td class="num">${fmtRp(d.bku)}</td>
+        <td class="num font-bold ${Math.abs(d.selisih) < 1 ? 'text-emerald-700' : 'text-red-700'}">${fmtRp(d.selisih)}</td>
+      </tr>`).join('');
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔍 Verifikasi & Cocokkan dengan Lembar GABUNGAN';
+  }
+}
+
+// ============================================================================
+// PANEL ADMIN CABANG DINAS
+// ============================================================================
+async function loadAdminData() {
+  try {
+    const res = await callGasApi('getAdminData', { sessionUser: STATE.user });
+    if (!res.success) return showToast(res.message, 'error');
+
+    const tbDraft = document.getElementById('admin-draft-tbody');
+    tbDraft.innerHTML = res.draftQueue.length === 0
+      ? '<tr><td colspan="7" class="text-center text-slate-400 py-4">Tidak ada LKK Draft menunggu persetujuan.</td></tr>'
+      : res.draftQueue.map(d => `
+        <tr>
+          <td class="font-mono">${d.npsn}</td>
+          <td class="font-semibold">${d.namaSekolah}</td>
+          <td><span class="badge badge-blue">${d.sumberDana}</span></td>
+          <td>${d.tahun}</td>
+          <td class="num">${d.jumlahRek}</td>
+          <td class="num font-semibold">${fmtRp(d.totalPagu)}</td>
+          <td><button onclick="approveDraft('${d.npsn}','${d.sumberDana}','${d.tahun}')" class="px-3 py-1 bg-emerald-700 text-white rounded text-xs font-semibold">Setujui Final</button></td>
+        </tr>`).join('');
+
+    document.getElementById('admin-rek-tbody').innerHTML = res.koderekList.map(r => `
+      <tr><td class="font-mono text-xs">${r.koderek}</td><td>${r.kodeBelanja}</td><td>${r.uraian}</td></tr>`).join('');
+
+    document.getElementById('admin-sek-tbody').innerHTML = res.sekolahList.map(s => `
+      <tr><td class="font-mono text-xs">${s.npsn}</td><td>${s.nama}</td><td>${s.jenjang}</td><td><span class="badge badge-slate">${s.role}</span></td></tr>`).join('');
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  }
+}
+
+async function approveDraft(npsn, sumberDana, tahun) {
+  try {
+    const res = await callGasApi('approveDraftLkk', { sessionUser: STATE.user, npsn, sumberDana, tahun });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) loadAdminData();
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+async function addMasterKoderek() {
+  const item = {
+    koderek: document.getElementById('adm-rek-kode').value,
+    uraian: document.getElementById('adm-rek-uraian').value
+  };
+  try {
+    const res = await callGasApi('saveMasterKoderek', { sessionUser: STATE.user, item });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) {
+      document.getElementById('adm-rek-kode').value = '';
+      document.getElementById('adm-rek-uraian').value = '';
+      loadAdminData();
+    }
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+async function addSekolah() {
+  const item = {
+    npsn: document.getElementById('adm-sek-npsn').value,
+    nama: document.getElementById('adm-sek-nama').value,
+    jenjang: document.getElementById('adm-sek-jenjang').value,
+    role: document.getElementById('adm-sek-role').value,
+    pin: document.getElementById('adm-sek-pin').value
+  };
+  try {
+    const res = await callGasApi('saveSekolah', { sessionUser: STATE.user, item });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) {
+      document.getElementById('adm-sek-npsn').value = '';
+      document.getElementById('adm-sek-nama').value = '';
+      loadAdminData();
+    }
+  } catch (err) { showToast(err.message, 'error'); }
+}
