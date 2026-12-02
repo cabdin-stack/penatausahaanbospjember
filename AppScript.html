@@ -228,7 +228,16 @@ async function extractPdfLines(file) {
       r.items.sort((a, b) => a.x - b.x);
       return r.items.map(i => i.str).join(' ');
     });
-    pages.push({ pageNum: p, lines, rawText: lines.join('\n'), pageObj: page });
+    pages.push({
+      pageNum: p,
+      width: page.getViewport({ scale: 1.0 }).width,
+      lines,
+      rawText: lines.join('\n'),
+      rawItems: tc.items
+        .filter(it => it.str && it.str.trim())
+        .map(it => ({ x: it.transform[4], y: it.transform[5], str: it.str.trim() })),
+      pageObj: page
+    });
   }
   return { pdf, pages };
 }
@@ -259,7 +268,7 @@ async function handleLkkFile(file) {
 
     // Deteksi cap DRAFT & NPSN
     const isDraft = /\bDRAFT\b/i.test(fullText);
-    const npsnMatch = fullText.match(/NPSN\s*[:\-]?\s*(\d{8})/i);
+    const npsnMatch = fullText.match(/(?:NPSN|Organisasi)\s*[:\-]?\s*(\d{8})/i);
     const docNpsn = npsnMatch ? npsnMatch[1] : '';
 
     // Deteksi total dokumen (baris "JUMLAH" atau "TOTAL")
@@ -274,54 +283,69 @@ async function handleLkkFile(file) {
       }
     }
 
-    // Ekstraksi kode rekening 18 karakter (5.1.02.01.01.0001) termasuk penyambungan 2 baris
-    const rekFullRegex = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{4})/;
-    const rekSplitPrefixRegex = /^(5\.\d\.\d{2}\.\d{2}\.\d{2}\.?)$/;
-    const rekSplitSuffixRegex = /^(\.?\d{4})\b/;
+    const rekFullRegex = /^(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{4})$/;
+    const rekSplit15Regex = /^(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{2})$/;
+    const rekSplitDotRegex = /^(5\.\d\.\d{2}\.\d{2}\.\d{2}\.?)$/;
+    const amountOnlyRegex = /^\d{1,3}(?:\.\d{3})+(?:,\d{2})?$/;
 
     const itemsMap = {};
-    for (let i = 0; i < allLines.length; i++) {
-      let line = allLines[i];
-      let match = line.match(rekFullRegex);
 
-      // Cek jika kode rekening terpotong 2 baris
-      if (!match) {
-        const firstToken = line.split(/\s+/)[0];
-        if (rekSplitPrefixRegex.test(firstToken) && i + 1 < allLines.length) {
-          const nextLine = allLines[i + 1];
-          const suf = nextLine.match(rekSplitSuffixRegex);
+    pages.forEach(pg => {
+      const items = pg.rawItems || [];
+      const col6MinX = (pg.width || 595) * 0.72;
+
+      items.forEach(it => {
+        let koderek = '';
+        let yTop = it.y;
+        let yBot = it.y;
+
+        if (rekFullRegex.test(it.str)) {
+          koderek = it.str;
+        } else if (rekSplit15Regex.test(it.str)) {
+          const suf = items
+            .filter(o => /^\d{2}$/.test(o.str) && Math.abs(o.x - it.x) <= 15 && o.y < it.y && (it.y - o.y) <= 22)
+            .sort((a, b) => (it.y - a.y) - (it.y - b.y))[0];
           if (suf) {
-            const stitched = firstToken.replace(/\.$/, '') + '.' + suf[1].replace(/^\./, '');
-            if (rekFullRegex.test(stitched)) {
-              line = stitched + ' ' + line.slice(firstToken.length) + ' ' + nextLine.slice(suf[0].length);
-              match = line.match(rekFullRegex);
-              i++; // lewati baris sambungan
-            }
+            koderek = it.str + suf.str;
+            yBot = suf.y;
+          }
+        } else if (rekSplitDotRegex.test(it.str)) {
+          const suf = items
+            .filter(o => /^\.?\d{4}$/.test(o.str) && Math.abs(o.x - it.x) <= 15 && o.y < it.y && (it.y - o.y) <= 22)
+            .sort((a, b) => (it.y - a.y) - (it.y - b.y))[0];
+          if (suf) {
+            koderek = it.str.replace(/\.$/, '') + '.' + suf.str.replace(/^\./, '');
+            yBot = suf.y;
           }
         }
-      }
 
-      if (match) {
-        const koderek = match[1];
-        // Ambil nominal terakhir pada baris (kolom Jumlah Pagu)
-        const nums = line.match(/\d{1,3}(?:\.\d{3})+(?:,\d{2})?/g);
-        if (!nums || nums.length === 0) continue;
-        const pagu = parseIndoNumber(nums[nums.length - 1]);
-        if (pagu <= 0) continue;
+        if (!koderek) return;
 
-        // Ambil uraian resmi dari tabel induk Cabdin jika tersedia
+        const yMid = (yTop + yBot) / 2;
+
+        const amtCandidates = items
+          .filter(o => o.x >= col6MinX && amountOnlyRegex.test(o.str) && Math.abs(o.y - yMid) <= 22)
+          .sort((a, b) => Math.abs(a.y - yMid) - Math.abs(b.y - yMid));
+
+        const pagu = amtCandidates.length > 0 ? parseIndoNumber(amtCandidates[0].str) : 0;
+        if (pagu <= 0) return;
+
         const masterRef = STATE.masterKoderek[koderek];
-        const rawUraian = line.replace(koderek, '').replace(/\d{1,3}(?:\.\d{3})+(?:,\d{2})?/g, '').trim();
-        const uraian = masterRef && masterRef.uraian ? masterRef.uraian : maskPIIClient(rawUraian);
+        let uraian = masterRef && masterRef.uraian ? masterRef.uraian : '';
+        if (!uraian) {
+          const uraianTokens = items
+            .filter(o => o.x > it.x + 45 && o.x < col6MinX - 80 && o.y <= yTop + 8 && o.y >= yBot - 16)
+            .sort((a, b) => Math.abs(b.y - a.y) > 3 ? b.y - a.y : a.x - b.x);
+          uraian = maskPIIClient(uraianTokens.map(o => o.str).join(' '));
+        }
 
-        // Jika muncul lebih dari sekali (misal antar sub-kegiatan), jumlahkan atau simpan per kode rekening
         if (!itemsMap[koderek]) {
           itemsMap[koderek] = { koderek, kodeBelanja: classifyKodeBelanja(koderek), uraian, pagu };
         } else {
           itemsMap[koderek].pagu += pagu;
         }
-      }
-    }
+      });
+    });
 
     const items = Object.values(itemsMap);
     const sumItems = items.reduce((a, b) => a + b.pagu, 0);
