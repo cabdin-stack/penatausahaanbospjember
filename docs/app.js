@@ -59,10 +59,23 @@ async function callGasApi(action, params = {}) {
   return await resp.json();
 }
 
-// Tampilkan kotak pengaturan URL otomatis jika belum dikonfigurasi
+// Pulihkan sesi login & cek konfigurasi URL saat halaman dimuat/di-refresh
 window.addEventListener('DOMContentLoaded', () => {
   if (!isApiConfigured()) {
     document.getElementById('api-url-box').classList.remove('hidden');
+  }
+  try {
+    const saved = localStorage.getItem('BOSP_SESSION');
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (parsed && parsed.user && parsed.user.npsn) {
+        STATE.user = parsed.user;
+        STATE.masterKoderek = parsed.masterKoderek || {};
+        enterApp();
+      }
+    }
+  } catch (e) {
+    localStorage.removeItem('BOSP_SESSION');
   }
 });
 
@@ -126,6 +139,7 @@ document.getElementById('login-form').addEventListener('submit', async function 
     if (!res.success) return showToast(res.message, 'error');
     STATE.user = res.user;
     STATE.masterKoderek = res.masterKoderek || {};
+    localStorage.setItem('BOSP_SESSION', JSON.stringify({ user: STATE.user, masterKoderek: STATE.masterKoderek }));
     enterApp();
   } catch (err) {
     showToast('Gagal terhubung: ' + err.message, 'error');
@@ -150,6 +164,8 @@ function enterApp() {
 
 function logout() {
   STATE.user = null;
+  STATE.masterKoderek = {};
+  localStorage.removeItem('BOSP_SESSION');
   document.getElementById('view-app').classList.add('hidden');
   document.getElementById('view-login').classList.remove('hidden');
 }
