@@ -9,5 +9,5 @@
  * 3. Anda juga dapat mengubah URL sementara langsung dari layar Login Web App.
  */
 window.BOSP_CONFIG = {
-  GAS_API_URL: 'https://script.google.com/macros/s/AKfycbxaGc1LZBuPOEWclgRNHdLHtW1oJNkgTTSKB2PnAy4VFZyTNFE/exec'
+  GAS_API_URL: 'https://script.google.com/macros/s/AKfycbzoLj9gtqaMaXm8jkdmoY5_yaHK0KX-4a0LigJwQGEQQQdtjv3orXluzXBwAoVFHL5M/exec'
 };
