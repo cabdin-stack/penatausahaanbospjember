@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <title><?= appName ?></title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PDF.js untuk ekstraksi teks PDF LKK 2.2.1, BKU, dan render halaman pindaian -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- Tesseract.js untuk OCR pindaian SPTJM & halaman penutup BKU -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <?!= include('Styles'); ?>
+</head>
+<body class="min-h-screen">
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast" class="fixed top-4 right-4 z-50 hidden max-w-md px-4 py-3 rounded-lg shadow-lg text-sm font-medium text-white"></div>
+
+  <!-- LOGIN VIEW -->
+  <div id="view-login" class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
+    <div class="card w-full max-w-md p-8">
+      <div class="text-center mb-6">
+        <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-blue-900 text-white text-2xl font-bold mb-3">B</div>
+        <h1 class="text-xl font-bold text-slate-900">Penatausahaan Laporan BOSP</h1>
+        <p class="text-xs text-slate-500 mt-1">Cabang Dinas Pendidikan Wilayah Jember</p>
+      </div>
+      <form id="login-form" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">NPSN Sekolah / Username</label>
+          <input id="login-user" type="text" required placeholder="Contoh: 20523845 atau ADMIN"
+            class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-800 outline-none">
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">PIN Akses</label>
+          <input id="login-pin" type="password" required placeholder="Masukkan PIN"
+            class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-800 outline-none">
+        </div>
+        <button id="btn-login" type="submit"
+          class="w-full py-2.5 bg-blue-900 hover:bg-blue-800 text-white font-semibold rounded-lg text-sm transition">
+          Masuk ke Sistem
+        </button>
+      </form>
+      <div class="mt-5 p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs text-slate-600">
+        <p class="font-semibold text-slate-700 mb-1">Akun Default (Sheet MASTER_SEKOLAH):</p>
+        <p>• SMAN 1 Kencong: <code class="font-mono">20523845</code> / PIN <code class="font-mono">123456</code></p>
+        <p>• SMAN Kalisat: <code class="font-mono">20523846</code> / PIN <code class="font-mono">123456</code></p>
+        <p>• Admin Cabdin: <code class="font-mono">ADMIN</code> / PIN <code class="font-mono">123456</code></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN APP SHELL -->
+  <div id="view-app" class="hidden min-h-screen flex flex-col">
+    <!-- TOPBAR -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+      <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-lg bg-blue-900 text-white flex items-center justify-center font-bold">B</div>
+          <div>
+            <div class="font-bold text-slate-900 text-sm leading-tight">Penatausahaan BOSP Cabdin Jember</div>
+            <div id="user-subtitle" class="text-xs text-slate-500"></div>
+          </div>
+        </div>
+        <nav class="flex flex-wrap items-center gap-1" id="main-nav">
+          <button class="nav-btn active" data-tab="dashboard" onclick="switchTab('dashboard')">📊 Dasbor</button>
+          <button class="nav-btn role-operator" data-tab="lkk" onclick="switchTab('lkk')">1. Unggah LKK 2.2.1</button>
+          <button class="nav-btn role-operator" data-tab="bku" onclick="switchTab('bku')">2. Unggah BKU</button>
+          <button class="nav-btn role-operator" data-tab="sptjm" onclick="switchTab('sptjm')">3. Unggah SPTJM</button>
+          <button class="nav-btn role-admin hidden" data-tab="admin" onclick="switchTab('admin')">⚙️ Admin Cabdin</button>
+          <button class="nav-btn text-red-600" onclick="logout()">Keluar</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="max-w-7xl w-full mx-auto px-4 py-6 flex-1 space-y-6">
+
+      <!-- ================================================================== -->
+      <!-- TAB 1: DASHBOARD & MASTER PAGU                                     -->
+      <!-- ================================================================== -->
+      <section id="tab-dashboard" class="space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="dash-tahun" onchange="loadDashboard()" class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white">
+              <option value="2026" selected>Tahun 2026</option>
+              <option value="2025">Tahun 2025</option>
+              <option value="2027">Tahun 2027</option>
+            </select>
+            <select id="dash-sumber" onchange="loadDashboard()" class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white font-semibold">
+              <option value="GABUNGAN">Lembar: GABUNGAN</option>
+              <option value="BOSREG">Lembar: BOSREG</option>
+              <option value="BOSKIN">Lembar: BOSKIN</option>
+            </select>
+            <select id="dash-jenjang" onchange="loadDashboard()" class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white">
+              <option value="ALL">Semua Jenjang</option>
+              <option value="SMA">SMA</option>
+              <option value="SMK">SMK</option>
+              <option value="SLB">SLB</option>
+            </select>
+            <button onclick="loadDashboard()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">🔄 Muat Ulang</button>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="exportXlsx()" class="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-sm font-medium">📥 Unduh Master (.xlsx)</button>
+            <button onclick="openGoogleSheet()" class="px-3 py-1.5 bg-blue-900 hover:bg-blue-800 text-white rounded-lg text-sm font-medium">📄 Buka Google Sheets</button>
+          </div>
+        </div>
+
+        <!-- KPI CARDS -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="card p-4">
+            <div class="text-xs text-slate-500 font-medium">Total Pagu 1 Tahun</div>
+            <div id="kpi-pagu" class="text-xl font-bold text-slate-900 mt-1">Rp 0</div>
+          </div>
+          <div class="card p-4">
+            <div class="text-xs text-slate-500 font-medium">Total Realisasi (BKU)</div>
+            <div id="kpi-real" class="text-xl font-bold text-emerald-700 mt-1">Rp 0</div>
+          </div>
+          <div class="card p-4">
+            <div class="text-xs text-slate-500 font-medium">Sisa Pagu RKAS</div>
+            <div id="kpi-sisa" class="text-xl font-bold text-blue-900 mt-1">Rp 0</div>
+          </div>
+          <div class="card p-4">
+            <div class="text-xs text-slate-500 font-medium">Persentase Serapan</div>
+            <div id="kpi-persen" class="text-xl font-bold text-amber-700 mt-1">0,00%</div>
+          </div>
+        </div>
+
+        <!-- REKAP KATEGORI BBJ / BMA / BML -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="card p-4 flex justify-between items-center">
+            <div>
+              <span class="badge badge-blue">BBJ (5.1.02)</span>
+              <div class="text-xs text-slate-500 mt-1">Belanja Barang & Jasa (Operasi)</div>
+            </div>
+            <div class="text-right">
+              <div id="kat-bbj-real" class="font-bold text-sm text-slate-900">Rp 0</div>
+              <div id="kat-bbj-pagu" class="text-xs text-slate-500">Pagu: Rp 0</div>
+            </div>
+          </div>
+          <div class="card p-4 flex justify-between items-center">
+            <div>
+              <span class="badge badge-amber">BMA (5.2.02)</span>
+              <div class="text-xs text-slate-500 mt-1">Belanja Modal Peralatan & Mesin</div>
+            </div>
+            <div class="text-right">
+              <div id="kat-bma-real" class="font-bold text-sm text-slate-900">Rp 0</div>
+              <div id="kat-bma-pagu" class="text-xs text-slate-500">Pagu: Rp 0</div>
+            </div>
+          </div>
+          <div class="card p-4 flex justify-between items-center">
+            <div>
+              <span class="badge badge-green">BML (5.2.05)</span>
+              <div class="text-xs text-slate-500 mt-1">Belanja Modal Aset Tetap Lainnya</div>
+            </div>
+            <div class="text-right">
+              <div id="kat-bml-real" class="font-bold text-sm text-slate-900">Rp 0</div>
+              <div id="kat-bml-pagu" class="text-xs text-slate-500">Pagu: Rp 0</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- RINGKASAN KEPATUHAN SEKOLAH -->
+        <div class="card p-4">
+          <h2 class="font-bold text-sm text-slate-800 mb-3">Status Kepatuhan & Ringkasan per Sekolah</h2>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>NPSN</th><th>Nama Sekolah</th><th>Jenjang</th>
+                  <th class="num">Pagu 1 Tahun</th><th class="num">Realisasi</th><th class="num">Sisa Pagu</th>
+                  <th>Status LKK</th><th>Status BKU</th><th>Status SPTJM</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-schools">
+                <tr><td colspan="9" class="text-center text-slate-400 py-6">Memuat data...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- RINCIAN KODE REKENING -->
+        <div class="card p-4">
+          <h2 class="font-bold text-sm text-slate-800 mb-3">Rincian Pagu & Sisa RKAS per Kode Rekening</h2>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Sekolah</th><th>Kode Rekening</th><th>Kat.</th><th>Uraian</th>
+                  <th class="num">Pagu</th><th class="num">Realisasi</th><th class="num">Sisa RKAS</th><th class="num">%</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-details">
+                <tr><td colspan="8" class="text-center text-slate-400 py-6">Belum ada data.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- DAFTAR ANOMALI / PERLU DIPERIKSA -->
+        <div class="card p-4 border-red-200">
+          <h2 class="font-bold text-sm text-red-800 mb-3">⚠️ Daftar Perlu Diperiksa (Anomali BKU & Pagu)</h2>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Bulan</th><th>Sekolah</th><th>Jenis Anomali</th><th>No. Bukti</th><th>Kode Rekening</th><th class="num">Nominal</th><th>Keterangan</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-anomalies">
+                <tr><td colspan="7" class="text-center text-slate-400 py-4">Tidak ada anomali.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- TAB 2: LANGKAH 1 - UNGGAH LKK 2.2.1                                -->
+      <!-- ================================================================== -->
+      <section id="tab-lkk" class="hidden space-y-5">
+        <div class="card p-5 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Langkah 1: Unggah LKK 2.2.1 (PDF) → Master Pagu</h2>
+            <p class="text-xs text-slate-500 mt-1">Sistem otomatis menyambung kode rekening 18 karakter yang terpotong 2 baris, mengambil uraian resmi dari tabel induk Cabdin (bebas cap Draft), dan membuang rincian NIK/nama penerima honor.</p>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Tahun Anggaran</label>
+              <select id="lkk-tahun" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+                <option value="2026" selected>2026</option>
+                <option value="2025">2025</option>
+                <option value="2027">2027</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Sumber Dana (Pilih Lembar Target)</label>
+              <select id="lkk-sumber" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold">
+                <option value="BOSREG">BOSREG (BOSP Reguler)</option>
+                <option value="BOSKIN">BOSKIN (BOSP Kinerja)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Total Pagu pada PDF (Otomatis / Verifikasi)</label>
+              <input id="lkk-doc-total" type="number" placeholder="Terisi otomatis dari PDF"
+                oninput="revalidateLkkTotal()"
+                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+            </div>
+          </div>
+
+          <div class="dropzone" onclick="document.getElementById('lkk-file').click()">
+            <input id="lkk-file" type="file" accept="application/pdf" class="hidden" onchange="handleLkkFile(this.files[0])">
+            <div class="text-sm font-semibold text-blue-900">📄 Klik untuk memilih berkas PDF LKK 2.2.1</div>
+            <div id="lkk-file-status" class="text-xs text-slate-500 mt-1">Hanya menerima berkas PDF berteks resmi dari ARKAS</div>
+          </div>
+        </div>
+
+        <!-- PRATINJAU LKK -->
+        <div id="lkk-preview-card" class="card p-5 hidden space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="font-bold text-sm text-slate-900">Pratinjau Hasil Ekstraksi LKK 2.2.1</h3>
+              <div id="lkk-meta-info" class="text-xs text-slate-600 mt-1"></div>
+            </div>
+            <div id="lkk-validation-badge"></div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th><th>Kode Rekening (18 Karakter)</th><th>Kategori</th><th>Uraian (Tabel Induk Cabdin)</th><th class="num">Pagu 1 Tahun (Rp)</th>
+                </tr>
+              </thead>
+              <tbody id="lkk-preview-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+            <div class="text-sm">
+              Total Hasil Bacaan: <strong id="lkk-sum-display" class="text-blue-900">Rp 0</strong>
+              <span id="lkk-diff-display" class="ml-2 text-xs"></span>
+            </div>
+            <button id="btn-confirm-lkk" onclick="submitLkk()" disabled
+              class="px-5 py-2.5 bg-blue-900 disabled:bg-slate-300 hover:bg-blue-800 text-white rounded-lg text-sm font-semibold">
+              ✅ Konfirmasi & Simpan ke Master Pagu
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- TAB 3: LANGKAH 2 - UNGGAH BKU BULANAN                              -->
+      <!-- ================================================================== -->
+      <section id="tab-bku" class="hidden space-y-5">
+        <div class="card p-5 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Langkah 2: Unggah BKU Bulanan (PDF) → Realisasi & Penandaan Sumber Dana</h2>
+            <p class="text-xs text-slate-500 mt-1">Transaksi non-belanja (Tarik Tunai, Pergeseran Uang di Bank, pasangan Terima/Setor SIPLah & Pajak) otomatis disaring. Penandaan BOSREG/BOSKIN cukup dilakukan sekali per Nomor Bukti.</p>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Tahun</label>
+              <select id="bku-tahun" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+                <option value="2026" selected>2026</option>
+                <option value="2025">2025</option>
+                <option value="2027">2027</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Bulan BKU</label>
+              <select id="bku-bulan" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold">
+                <option value="0">Januari</option><option value="1">Februari</option><option value="2">Maret</option>
+                <option value="3">April</option><option value="4">Mei</option><option value="5">Juni</option>
+                <option value="6">Juli</option><option value="7">Agustus</option><option value="8">September</option>
+                <option value="9">Oktober</option><option value="10" selected>November</option><option value="11">Desember</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Tandai Semua Cepat (Jika 1 Sumber)</label>
+              <div class="flex gap-2">
+                <button type="button" onclick="tagAllBku('BOSREG')" class="flex-1 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold">Semua BOSREG</button>
+                <button type="button" onclick="tagAllBku('BOSKIN')" class="flex-1 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-semibold">Semua BOSKIN</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="dropzone" onclick="document.getElementById('bku-file').click()">
+            <input id="bku-file" type="file" accept="application/pdf" class="hidden" onchange="handleBkuFile(this.files[0])">
+            <div class="text-sm font-semibold text-blue-900">📄 Klik untuk memilih berkas PDF BKU Bulanan</div>
+            <div id="bku-file-status" class="text-xs text-slate-500 mt-1">Pembacaan Hybrid: PDF berteks + OCR otomatis untuk halaman penutup bertanda tangan</div>
+          </div>
+        </div>
+
+        <!-- PRATINJAU BKU & PENANDAAN NOMOR BUKTI -->
+        <div id="bku-preview-card" class="card p-5 hidden space-y-5">
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs">
+            <div><span class="text-slate-500">Pengeluaran Mentah:</span><div id="bku-sum-raw" class="font-bold text-slate-700 text-sm">Rp 0</div></div>
+            <div><span class="text-slate-500">Belanja Sah (Tersaring):</span><div id="bku-sum-sah" class="font-bold text-emerald-700 text-sm">Rp 0</div></div>
+            <div><span class="text-slate-500">Total BOSREG:</span><div id="bku-sum-reg" class="font-bold text-blue-900 text-sm">Rp 0</div></div>
+            <div><span class="text-slate-500">Total BOSKIN:</span><div id="bku-sum-kin" class="font-bold text-amber-700 text-sm">Rp 0</div></div>
+          </div>
+
+          <!-- REKONSILIASI SALDO KAS BKU -->
+          <div class="p-4 rounded-lg border border-slate-200 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="font-bold text-xs text-slate-800 uppercase">Validasi Keseimbangan Kas BKU & Saldo Akhir Penutup</h3>
+              <span id="bku-balance-badge" class="badge badge-slate">Menunggu Verifikasi</span>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label class="block text-slate-600 mb-1">Saldo Awal BKU</label>
+                <input id="bku-saldo-awal" type="number" value="0" oninput="recalcBkuBalance()" class="w-full px-2 py-1.5 border rounded">
+              </div>
+              <div>
+                <label class="block text-slate-600 mb-1">Penerimaan + Bunga + Pajak Blm Setor</label>
+                <input id="bku-penerimaan" type="number" value="0" oninput="recalcBkuBalance()" class="w-full px-2 py-1.5 border rounded">
+              </div>
+              <div>
+                <label class="block text-slate-600 mb-1">Pajak Bunga / Admin Bank</label>
+                <input id="bku-admin-bank" type="number" value="0" oninput="recalcBkuBalance()" class="w-full px-2 py-1.5 border rounded">
+              </div>
+              <div>
+                <label class="block text-slate-600 mb-1">Saldo Akhir Penutup BKU (OCR/Manual)</label>
+                <input id="bku-saldo-akhir-doc" type="number" value="0" oninput="recalcBkuBalance()" class="w-full px-2 py-1.5 border rounded font-semibold">
+              </div>
+              <div>
+                <label class="block text-slate-600 mb-1">Sisa Tunai BOSREG</label>
+                <input id="bku-tunai-reg" type="number" value="0" class="w-full px-2 py-1.5 border rounded">
+              </div>
+              <div>
+                <label class="block text-slate-600 mb-1">Sisa Bank BOSREG</label>
+                <input id="bku-bank-reg" type="number" value="0" class="w-full px-2 py-1.5 border rounded">
+              </div>
+              <div>
+                <label class="block text-slate-600 mb-1">Sisa Tunai BOSKIN</label>
+                <input id="bku-tunai-kin" type="number" value="0" class="w-full px-2 py-1.5 border rounded">
+              </div>
+              <div>
+                <label class="block text-slate-600 mb-1">Sisa Bank BOSKIN</label>
+                <input id="bku-bank-kin" type="number" value="0" class="w-full px-2 py-1.5 border rounded">
+              </div>
+            </div>
+            <div id="bku-balance-note" class="text-xs text-slate-600"></div>
+          </div>
+
+          <!-- TABEL PENANDAAN PER NOMOR BUKTI -->
+          <div>
+            <h3 class="font-bold text-sm text-slate-800 mb-2">Penandaan Sumber Dana per Nomor Bukti (1 Klik per Bukti)</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>No. Bukti</th><th>Tanggal</th><th>Tipe / Filter</th><th>Jml Baris</th><th>Ringkasan Uraian (PII Disamarkan)</th>
+                    <th class="num">Total Nominal</th><th>Sumber Dana</th>
+                  </tr>
+                </thead>
+                <tbody id="bku-groups-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="flex justify-end pt-2 border-t border-slate-200">
+            <button id="btn-confirm-bku" onclick="submitBku()"
+              class="px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-sm font-semibold">
+              ✅ Konfirmasi & Simpan Realisasi BKU
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- TAB 4: LANGKAH 3 - UNGGAH SPTJM BULANAN                            -->
+      <!-- ================================================================== -->
+      <section id="tab-sptjm" class="hidden space-y-5">
+        <div class="card p-5 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Langkah 3: Unggah SPTJM Bulanan (PDF / Pindaian) → Verifikasi vs GABUNGAN</h2>
+            <p class="text-xs text-slate-500 mt-1">Karena cap/tanda tangan sering menimpa angka pindaian, periksa & konfirmasi angka hasil pembacaan OCR di bawah sebelum mencocokkan terhadap lembar GABUNGAN.</p>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Tahun</label>
+              <select id="sptjm-tahun" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+                <option value="2026" selected>2026</option>
+                <option value="2025">2025</option>
+                <option value="2027">2027</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Bulan SPTJM</label>
+              <select id="sptjm-bulan" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold">
+                <option value="0">Januari</option><option value="1">Februari</option><option value="2">Maret</option>
+                <option value="3">April</option><option value="4">Mei</option><option value="5">Juni</option>
+                <option value="6">Juli</option><option value="7">Agustus</option><option value="8">September</option>
+                <option value="9">Oktober</option><option value="10" selected>November</option><option value="11">Desember</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="dropzone" onclick="document.getElementById('sptjm-file').click()">
+            <input id="sptjm-file" type="file" accept="application/pdf,image/*" class="hidden" onchange="handleSptjmFile(this.files[0])">
+            <div class="text-sm font-semibold text-blue-900">📷 Klik untuk memilih PDF atau Foto/Pindaian SPTJM</div>
+            <div id="sptjm-file-status" class="text-xs text-slate-500 mt-1">Mendukung PDF berteks, PDF hasil scan, JPG, dan PNG (OCR otomatis via Tesseract.js)</div>
+          </div>
+
+          <!-- FORM VERIFIKASI ANGKA SPTJM -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Saldo Awal (Rp)</label>
+              <input id="sptjm-saldo-awal" type="number" value="0" class="w-full px-3 py-2 border rounded-lg text-sm">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Penerimaan Tahap I (Rp)</label>
+              <input id="sptjm-tahap1" type="number" value="0" class="w-full px-3 py-2 border rounded-lg text-sm">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Penerimaan Tahap II (Rp)</label>
+              <input id="sptjm-tahap2" type="number" value="0" class="w-full px-3 py-2 border rounded-lg text-sm">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Belanja Operasi / BBJ (Rp)</label>
+              <input id="sptjm-operasi" type="number" value="0" class="w-full px-3 py-2 border rounded-lg text-sm font-semibold">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Belanja Modal / BMA+BML (Rp)</label>
+              <input id="sptjm-modal" type="number" value="0" class="w-full px-3 py-2 border rounded-lg text-sm font-semibold">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Sisa Kas Tunai (Rp)</label>
+              <input id="sptjm-tunai" type="number" value="0" class="w-full px-3 py-2 border rounded-lg text-sm">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Sisa di Bank (Rp)</label>
+              <input id="sptjm-bank" type="number" value="0" class="w-full px-3 py-2 border rounded-lg text-sm">
+            </div>
+          </div>
+
+          <div class="flex justify-end">
+            <button id="btn-verify-sptjm" onclick="submitSptjm()"
+              class="px-5 py-2.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg text-sm font-semibold">
+              🔍 Verifikasi & Cocokkan dengan Lembar GABUNGAN
+            </button>
+          </div>
+        </div>
+
+        <!-- HASIL VERIFIKASI SPTJM -->
+        <div id="sptjm-result-card" class="card p-5 hidden space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="font-bold text-sm text-slate-900">Hasil Pencocokan SPTJM vs BKU (Lembar GABUNGAN)</h3>
+            <span id="sptjm-status-badge" class="badge"></span>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr><th>Komponen</th><th class="num">Angka SPTJM</th><th class="num">Angka GABUNGAN (BKU)</th><th class="num">Selisih</th></tr>
+            </thead>
+            <tbody id="sptjm-diff-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- TAB 5: PANEL ADMIN CABANG DINAS                                    -->
+      <!-- ================================================================== -->
+      <section id="tab-admin" class="hidden space-y-5">
+        <div class="card p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="font-bold text-sm text-slate-900">Antrean Persetujuan LKK Berstatus Draft → Final</h2>
+            <button onclick="loadAdminData()" class="px-3 py-1 bg-slate-100 rounded text-xs font-medium">🔄 Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>NPSN</th><th>Nama Sekolah</th><th>Sumber</th><th>Tahun</th><th class="num">Jml Rek</th><th class="num">Total Pagu</th><th>Aksi</th></tr>
+              </thead>
+              <tbody id="admin-draft-tbody">
+                <tr><td colspan="7" class="text-center text-slate-400 py-4">Tidak ada LKK Draft menunggu persetujuan.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <!-- MASTER KODEREK -->
+          <div class="card p-5 space-y-3">
+            <h3 class="font-bold text-sm text-slate-900">Kelola Tabel Induk Kode Rekening Cabang Dinas</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input id="adm-rek-kode" placeholder="5.1.02.01.01.0001" class="px-2.5 py-1.5 border rounded text-xs">
+              <input id="adm-rek-uraian" placeholder="Uraian resmi kode rekening" class="sm:col-span-2 px-2.5 py-1.5 border rounded text-xs">
+            </div>
+            <button onclick="addMasterKoderek()" class="px-4 py-1.5 bg-blue-900 text-white rounded text-xs font-semibold">+ Simpan Kode Rekening</button>
+            <div class="table-wrap max-h-64">
+              <table class="data-table">
+                <thead><tr><th>Kode Rekening</th><th>Kat</th><th>Uraian Resmi</th></tr></thead>
+                <tbody id="admin-rek-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- MASTER SEKOLAH -->
+          <div class="card p-5 space-y-3">
+            <h3 class="font-bold text-sm text-slate-900">Tambah Akun Sekolah / Pengguna</h3>
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <input id="adm-sek-npsn" placeholder="NPSN / Username" class="px-2.5 py-1.5 border rounded">
+              <input id="adm-sek-nama" placeholder="Nama Sekolah" class="px-2.5 py-1.5 border rounded">
+              <select id="adm-sek-jenjang" class="px-2.5 py-1.5 border rounded">
+                <option value="SMA">SMA</option><option value="SMK">SMK</option><option value="SLB">SLB</option><option value="CABDIN">CABDIN</option>
+              </select>
+              <select id="adm-sek-role" class="px-2.5 py-1.5 border rounded">
+                <option value="OPERATOR">OPERATOR</option><option value="ADMIN">ADMIN</option>
+              </select>
+              <input id="adm-sek-pin" placeholder="PIN (default 123456)" value="123456" class="px-2.5 py-1.5 border rounded">
+              <button onclick="addSekolah()" class="bg-emerald-700 text-white rounded font-semibold">+ Tambah Akun</button>
+            </div>
+            <div class="table-wrap max-h-64">
+              <table class="data-table">
+                <thead><tr><th>NPSN</th><th>Nama</th><th>Jenjang</th><th>Role</th></tr></thead>
+                <tbody id="admin-sek-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <?!= include('AppScript'); ?>
+</body>
+</html>
