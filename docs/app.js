@@ -10,6 +10,7 @@ const STATE = {
   lkkParsed: null,
   bkuParsed: null,
   sptjmArchiveFile: null,
+  rcArchiveFile: null,
   lastReceipt: null
 };
 
@@ -199,7 +200,7 @@ function logout() {
 }
 
 function switchTab(tab) {
-  ['dashboard', 'lkk', 'bku', 'sptjm', 'admin'].forEach(t => {
+  ['dashboard', 'lkk', 'bku', 'sptjm', 'rc', 'admin'].forEach(t => {
     const sec = document.getElementById('tab-' + t);
     if (sec) sec.classList.toggle('hidden', t !== tab);
   });
@@ -257,7 +258,7 @@ async function loadDashboard() {
 
     const tbSch = document.getElementById('tbl-schools');
     tbSch.innerHTML = res.schools.length === 0
-      ? '<tr><td colspan="9" class="text-center text-slate-400 py-6">Belum ada data pagu untuk filter ini.</td></tr>'
+      ? '<tr><td colspan="10" class="text-center text-slate-400 py-6">Belum ada data pagu untuk filter ini.</td></tr>'
       : res.schools.map(s => `
         <tr>
           <td class="font-mono">${s.npsn}</td>
@@ -269,7 +270,25 @@ async function loadDashboard() {
           <td><span class="badge ${s.statusPagu === 'Final' ? 'badge-green' : 'badge-amber'}">${s.statusPagu}</span></td>
           <td><span class="badge ${String(s.statusBku).includes('Sudah') ? 'badge-blue' : 'badge-slate'}">${s.statusBku}</span></td>
           <td><span class="badge ${String(s.statusSptjm).startsWith('Sama') ? 'badge-green' : String(s.statusSptjm).startsWith('Selisih') ? 'badge-red' : 'badge-slate'}">${s.statusSptjm}</span></td>
+          <td><span class="badge ${String(s.statusRc || '').startsWith('Sama') ? 'badge-green' : String(s.statusRc || '').startsWith('Selisih') ? 'badge-red' : 'badge-slate'}">${s.statusRc || 'Belum Unggah'}</span></td>
         </tr>`).join('');
+
+    const tbRc = document.getElementById('tbl-rc-list');
+    if (tbRc) {
+      const rcList = res.rcList || [];
+      tbRc.innerHTML = rcList.length === 0
+        ? '<tr><td colspan="7" class="text-center text-slate-400 py-4">Belum ada Rekening Koran diunggah.</td></tr>'
+        : rcList.map(r => `
+          <tr>
+            <td><strong>${r.bulan}</strong></td>
+            <td>${r.namaSekolah} <span class="text-slate-400 text-xs">(${r.npsn})</span></td>
+            <td class="num font-semibold">${fmtRp(r.saldoRc)}</td>
+            <td class="num">${fmtRp(r.saldoBankBku)}</td>
+            <td class="num font-bold ${Math.abs(r.selisih) < 1 ? 'text-emerald-700' : 'text-red-700'}">${fmtRp(r.selisih)}</td>
+            <td><span class="badge ${r.status === 'Sama' ? 'badge-green' : 'badge-red'}">${r.status}</span></td>
+            <td>${r.driveUrl ? `<a href="${r.driveUrl}" target="_blank" class="text-blue-800 underline text-xs">📄 Lihat Scan</a>` : '<span class="text-slate-400 text-xs">-</span>'}</td>
+          </tr>`).join('');
+    }
 
     const tbDet = document.getElementById('tbl-details');
     tbDet.innerHTML = res.details.length === 0
@@ -1422,6 +1441,90 @@ async function submitSaldoAwal() {
     btn.disabled = false;
   }
 }
+// ============================================================================
+// LANGKAH 4: UNGGAH SCAN REKENING KORAN (RC) BULANAN (PDF / GAMBAR + OCR)
+// ============================================================================
+async function handleRcFile(file) {
+  if (!file) return;
+  const statusEl = document.getElementById('rc-file-status');
+  statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Membaca scan Rekening Koran & menyiapkan arsip...';
+
+  try {
+    STATE.rcArchiveFile = await fileToArchivePayload(file);
+    let text = '';
+    if (file.type === 'application/pdf') {
+      const { pages } = await extractPdfLines(file);
+      text = pages.map(p => p.rawText).join('\n');
+      if (text.trim().length < 80 && pages.length > 0) {
+        const lastIdx = pages.length - 1;
+        statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> PDF terdeteksi sebagai scan. Menjalankan OCR halaman terakhir...';
+        text = await runOcrOnPdfPage(pages[lastIdx].pageObj);
+      }
+    } else {
+      statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Menjalankan OCR pada foto/scan Rekening Koran...';
+      const res = await Tesseract.recognize(file, 'ind+eng');
+      text = res.data.text || '';
+    }
+
+    // Cari pola Saldo Akhir / Closing Balance pada Rekening Koran
+    const mSaldo = text.match(/(?:Saldo\s+Akhir|Ending\s+Balance|Closing\s+Balance|Total\s+Saldo)[^\d]*([\d.,]+)/i);
+    if (mSaldo) {
+      document.getElementById('rc-saldo-akhir').value = parseIndoNumber(mSaldo[1]);
+    }
+
+    const sizeNote = file.size > 6 * 1024 * 1024 ? ' (Catatan: ukuran > 6 MB, tidak diarsipkan otomatis ke Drive)' : ' (Siap diarsipkan ke Google Drive)';
+    statusEl.textContent = `Berkas ${file.name} siap.${sizeNote} Periksa Saldo Akhir di bawah lalu klik Simpan.`;
+  } catch (err) {
+    statusEl.textContent = 'Gagal membaca berkas RC: ' + err.message;
+    showToast('Error membaca Rekening Koran: ' + err.message, 'error');
+  }
+}
+
+async function submitRc() {
+  if (!STATE.rcArchiveFile) {
+    return showToast('Silakan pilih berkas scan/foto Rekening Koran terlebih dahulu.', 'error');
+  }
+  const btn = document.getElementById('btn-save-rc');
+  btn.disabled = true;
+  btn.textContent = 'Menyimpan & Mengarsipkan ke Drive...';
+
+  const payload = {
+    tahun: document.getElementById('rc-tahun').value,
+    bulanIdx: Number(document.getElementById('rc-bulan').value),
+    saldoAkhirRc: Number(document.getElementById('rc-saldo-akhir').value || 0),
+    catatan: document.getElementById('rc-catatan').value.trim(),
+    archiveFile: STATE.rcArchiveFile
+  };
+
+  try {
+    const res = await callGasApi('saveRc', { sessionUser: STATE.user, payload });
+    if (!res.success) return showToast(res.message, 'error');
+    showToast(res.message, res.status === 'Sama' ? 'success' : 'error');
+
+    const c = res.comparison;
+    document.getElementById('rc-result-card').classList.remove('hidden');
+    const badge = document.getElementById('rc-status-badge');
+    badge.className = 'badge ' + (res.status === 'Sama' ? 'badge-green' : 'badge-red');
+    badge.textContent = res.status;
+
+    document.getElementById('rc-diff-tbody').innerHTML = `
+      <tr>
+        <td class="font-medium">Sisa Saldo di Bank (${c.bulan} ${c.tahun})</td>
+        <td class="num font-semibold">${fmtRp(c.saldoRc)}</td>
+        <td class="num">${fmtRp(c.saldoBankBku)}</td>
+        <td class="num font-bold ${Math.abs(c.selisih) < 1 ? 'text-emerald-700' : 'text-red-700'}">${fmtRp(c.selisih)}</td>
+      </tr>`;
+    document.getElementById('rc-drive-link').innerHTML = c.driveUrl
+      ? `Arsip Google Drive: <a href="${c.driveUrl}" target="_blank" class="text-blue-800 underline font-semibold">📄 Buka Scan Rekening Koran di Drive</a>`
+      : 'Berkas tercatat di spreadsheet (arsip Drive tidak tersedia).';
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '💾 Simpan & Cocokkan Rekening Koran';
+  }
+}
+
 // ============================================================================
 // CETAK BUKTI LAPOR SPJ, GANTI PIN & SALDO AWAL PER SUMBER DANA
 // ============================================================================
