@@ -77,6 +77,7 @@
           <button class="nav-btn role-operator" data-tab="lkk" onclick="switchTab('lkk')">1. Unggah LKK 2.2.1</button>
           <button class="nav-btn role-operator" data-tab="bku" onclick="switchTab('bku')">2. Unggah BKU</button>
           <button class="nav-btn role-operator" data-tab="sptjm" onclick="switchTab('sptjm')">3. Unggah SPTJM</button>
+          <button class="nav-btn role-operator" data-tab="rc" onclick="switchTab('rc')">4. Rekening Koran</button>
           <button class="nav-btn role-admin hidden" data-tab="admin" onclick="switchTab('admin')">⚙️ Admin Cabdin</button>
           <button class="nav-btn role-operator" onclick="openSaldoAwalModal()">💰 Saldo Awal</button>
           <button class="nav-btn" onclick="openPinModal()">🔑 Ganti PIN</button>
@@ -201,11 +202,11 @@
                 <tr>
                   <th>NPSN</th><th>Nama Sekolah</th><th>Jenjang</th>
                   <th class="num">Pagu 1 Tahun</th><th class="num">Realisasi</th><th class="num">Sisa Pagu</th>
-                  <th>Status LKK</th><th>Status BKU</th><th>Status SPTJM</th>
+                  <th>Status LKK</th><th>Status BKU</th><th>Status SPTJM</th><th>Status RC</th>
                 </tr>
               </thead>
               <tbody id="tbl-schools">
-                <tr><td colspan="9" class="text-center text-slate-400 py-6">Memuat data...</td></tr>
+                <tr><td colspan="10" class="text-center text-slate-400 py-6">Memuat data...</td></tr>
               </tbody>
             </table>
           </div>
@@ -223,6 +224,22 @@
               </thead>
               <tbody id="tbl-details">
                 <tr><td colspan="8" class="text-center text-slate-400 py-6">Belum ada data.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card p-4">
+          <h2 class="font-bold text-sm text-slate-800 mb-3">🏦 Riwayat & Arsip Scan Rekening Koran (RC) Bulanan</h2>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Bulan</th><th>Sekolah</th><th class="num">Saldo Akhir RC</th><th class="num">Saldo Bank BKU</th><th class="num">Selisih</th><th>Status</th><th>Arsip Drive</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-rc-list">
+                <tr><td colspan="7" class="text-center text-slate-400 py-4">Belum ada Rekening Koran diunggah.</td></tr>
               </tbody>
             </table>
           </div>
@@ -549,6 +566,74 @@
             </thead>
             <tbody id="sptjm-diff-tbody"></tbody>
           </table>
+        </div>
+      </section>
+
+      <!-- TAB 4b: LANGKAH 4 - UNGGAH SCAN REKENING KORAN (RC) BULANAN -->
+      <section id="tab-rc" class="hidden space-y-5">
+        <div class="card p-5 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Langkah 4: Unggah Scan Rekening Koran (RC) Bulanan</h2>
+            <p class="text-xs text-slate-500 mt-1">Unggah pindaian (PDF / Foto JPG / PNG) Rekening Koran bank tiap bulan. Sistem membaca Saldo Akhir secara otomatis (OCR), mencocokkannya dengan Sisa Bank pada BKU (lembar GABUNGAN), mengisi kolom <strong>RC</strong> di master, dan mengarsipkan berkas ke Google Drive Cabdin.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Tahun</label>
+              <select id="rc-tahun" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+                <option value="2026" selected>2026</option>
+                <option value="2025">2025</option>
+                <option value="2027">2027</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Bulan Rekening Koran</label>
+              <select id="rc-bulan" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold">
+                <option value="0">Januari</option><option value="1">Februari</option><option value="2">Maret</option>
+                <option value="3">April</option><option value="4">Mei</option><option value="5">Juni</option>
+                <option value="6">Juli</option><option value="7">Agustus</option><option value="8">September</option>
+                <option value="9">Oktober</option><option value="10" selected>November</option><option value="11">Desember</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="dropzone" onclick="document.getElementById('rc-file').click()">
+            <input id="rc-file" type="file" accept="application/pdf,image/*" class="hidden" onchange="handleRcFile(this.files[0])">
+            <div class="text-sm font-semibold text-blue-900">🏦 Klik untuk memilih Scan PDF atau Foto Rekening Koran</div>
+            <div id="rc-file-status" class="text-xs text-slate-500 mt-1">Mendukung PDF, JPG, dan PNG (maks. 6 MB untuk arsip otomatis Google Drive)</div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Saldo Akhir pada Rekening Koran (Rp)</label>
+              <input id="rc-saldo-akhir" type="number" value="0" class="w-full px-3 py-2 border rounded-lg text-sm font-semibold">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Catatan (Opsional, misal No. Rekening / Bank Jatim)</label>
+              <input id="rc-catatan" type="text" placeholder="Contoh: Bank Jatim - Rek BOSP Reguler" class="w-full px-3 py-2 border rounded-lg text-sm">
+            </div>
+          </div>
+
+          <div class="flex justify-end">
+            <button id="btn-save-rc" onclick="submitRc()"
+              class="px-5 py-2.5 bg-sky-700 hover:bg-sky-800 text-white rounded-lg text-sm font-semibold">
+              💾 Simpan & Cocokkan Rekening Koran
+            </button>
+          </div>
+        </div>
+
+        <div id="rc-result-card" class="card p-5 hidden space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="font-bold text-sm text-slate-900">Hasil Pencocokan Rekening Koran vs Saldo Bank BKU (GABUNGAN)</h3>
+            <span id="rc-status-badge" class="badge"></span>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr><th>Komponen</th><th class="num">Saldo Akhir RC</th><th class="num">Saldo Bank BKU</th><th class="num">Selisih</th></tr>
+            </thead>
+            <tbody id="rc-diff-tbody"></tbody>
+          </table>
+          <div id="rc-drive-link" class="text-xs text-slate-600"></div>
         </div>
       </section>
 
