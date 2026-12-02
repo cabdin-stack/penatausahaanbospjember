@@ -324,40 +324,64 @@ async function handleLkkFile(file) {
       }
     }
 
-    const rekFullRegex = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{4})/;
-    const rekSplitPrefixRegex = /^(5\.\d\.\d{2}\.\d{2}\.\d{2}\.?)$/;
-    const rekSplitSuffixRegex = /^(\.?\d{4})\b/;
+    // Normalisasi helper untuk mencocokkan kode rekening 18 karakter meski ada spasi/terpotong 2 baris
+    const rekLooseRegex = /(5\s*\.\s*\d\s*\.\s*\d{2}\s*\.\s*\d{2}\s*\.\s*\d{2}\s*\.\s*\d{4})/;
+    const rekPrefixAny = /(5\.\d(?:\.\d{1,2}){1,3}\.?)$/;
+    const rekPrefixToken = /^(5\.\d(?:\.\d{1,2}){1,4}\.?)/;
+    const numRegex = /\b\d{1,3}(?:\.\d{3})+(?:,\d{2})?\b|\b\d{4,}(?:,\d{2})?\b/g;
+
+    const extractLastAmount = (txt) => {
+      const cleaned = txt.replace(rekLooseRegex, '');
+      const nums = cleaned.match(numRegex);
+      if (!nums || nums.length === 0) return 0;
+      return parseIndoNumber(nums[nums.length - 1]);
+    };
 
     const itemsMap = {};
     for (let i = 0; i < allLines.length; i++) {
       let line = allLines[i];
-      let match = line.match(rekFullRegex);
+      let match = line.match(rekLooseRegex);
+      let consumedNext = false;
 
-      if (!match) {
-        const firstToken = line.split(/\s+/)[0];
-        if (rekSplitPrefixRegex.test(firstToken) && i + 1 < allLines.length) {
-          const nextLine = allLines[i + 1];
-          const suf = nextLine.match(rekSplitSuffixRegex);
-          if (suf) {
-            const stitched = firstToken.replace(/\.$/, '') + '.' + suf[1].replace(/^\./, '');
-            if (rekFullRegex.test(stitched)) {
-              line = stitched + ' ' + line.slice(firstToken.length) + ' ' + nextLine.slice(suf[0].length);
-              match = line.match(rekFullRegex);
-              i++;
+      // Coba sambung jika kode rekening terpotong di titik mana pun ke baris berikutnya
+      if (!match && i + 1 < allLines.length) {
+        const nextLine = allLines[i + 1];
+        const t1 = line.trim().split(/\s+/)[0] || '';
+        const t2 = nextLine.trim().split(/\s+/)[0] || '';
+        if (rekPrefixToken.test(t1) || rekPrefixAny.test(t1)) {
+          const joined = (t1 + t2).replace(/\s+/g, '');
+          const mJoin = joined.match(rekLooseRegex);
+          if (mJoin) {
+            const koderekFixed = mJoin[1].replace(/\s+/g, '');
+            line = koderekFixed + ' ' + line.slice(t1.length) + ' ' + nextLine.slice(t2.length);
+            match = [koderekFixed, koderekFixed];
+            consumedNext = true;
+          } else {
+            // Coba gabungkan dengan titik pemisah jika titik hilang di akhir baris
+            const joinedDot = (t1.replace(/\.$/, '') + '.' + t2.replace(/^\./, '')).replace(/\s+/g, '');
+            const mDot = joinedDot.match(rekLooseRegex);
+            if (mDot) {
+              const koderekFixed = mDot[1].replace(/\s+/g, '');
+              line = koderekFixed + ' ' + line.slice(t1.length) + ' ' + nextLine.slice(t2.length);
+              match = [koderekFixed, koderekFixed];
+              consumedNext = true;
             }
           }
         }
       }
 
       if (match) {
-        const koderek = match[1];
-        const nums = line.match(/\d{1,3}(?:\.\d{3})+(?:,\d{2})?/g);
-        if (!nums || nums.length === 0) continue;
-        const pagu = parseIndoNumber(nums[nums.length - 1]);
+        const koderek = match[1].replace(/\s+/g, '');
+        let pagu = extractLastAmount(line);
+        // Jika nominal pagu turun ke baris berikutnya karena wrapping tabel
+        if (pagu <= 0 && !consumedNext && i + 1 < allLines.length && !rekLooseRegex.test(allLines[i + 1])) {
+          pagu = extractLastAmount(allLines[i + 1]);
+        }
+        if (consumedNext) i++;
         if (pagu <= 0) continue;
 
         const masterRef = STATE.masterKoderek[koderek];
-        const rawUraian = line.replace(koderek, '').replace(/\d{1,3}(?:\.\d{3})+(?:,\d{2})?/g, '').trim();
+        const rawUraian = line.replace(rekLooseRegex, '').replace(numRegex, '').trim();
         const uraian = masterRef && masterRef.uraian ? masterRef.uraian : maskPIIClient(rawUraian);
 
         if (!itemsMap[koderek]) {
@@ -372,7 +396,7 @@ async function handleLkkFile(file) {
     const sumItems = items.reduce((a, b) => a + b.pagu, 0);
     if (docTotal === 0) docTotal = sumItems;
 
-    STATE.lkkParsed = { docNpsn, isDraft, docTotal, items };
+    STATE.lkkParsed = { docNpsn, isDraft, docTotal, items, rawTextSample: allLines.slice(0, 120).join('\n') };
     document.getElementById('lkk-doc-total').value = docTotal;
     renderLkkPreview();
     statusEl.textContent = `Selesai membaca ${file.name} (${pages.length} halaman, ${items.length} kode rekening).`;
@@ -400,6 +424,9 @@ function renderLkkPreview() {
       <td>${it.uraian}</td>
       <td class="num font-semibold">${fmtRp(it.pagu)}</td>
     </tr>`).join('');
+
+  const debugEl = document.getElementById('lkk-raw-debug');
+  if (debugEl) debugEl.textContent = p.rawTextSample || '';
 
   revalidateLkkTotal();
 }
