@@ -8,7 +8,9 @@ const STATE = {
   user: null,
   masterKoderek: {},
   lkkParsed: null,
-  bkuParsed: null
+  bkuParsed: null,
+  sptjmArchiveFile: null,
+  lastReceipt: null
 };
 
 // ============================================================================
@@ -56,7 +58,33 @@ async function callGasApi(action, params = {}) {
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} dari server GAS`);
   }
-  return await resp.json();
+  const json = await resp.json();
+  if (json && json.sessionExpired) {
+    logout();
+    showToast(json.message || 'Sesi login telah berakhir. Silakan login kembali.', 'error');
+  }
+  return json;
+}
+
+/**
+ * Konversi berkas PDF/Gambar (<= 6 MB) ke Base64 untuk diarsipkan otomatis ke Google Drive Cabdin.
+ */
+async function fileToArchivePayload(file) {
+  if (!file || file.size > 6 * 1024 * 1024) return null;
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve({
+        fileName: file.name,
+        mimeType: file.type || 'application/pdf',
+        base64: idx >= 0 ? result.slice(idx + 1) : result
+      });
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
 }
 
 // Pulihkan sesi login & cek konfigurasi URL saat halaman dimuat/di-refresh
@@ -206,6 +234,27 @@ async function loadDashboard() {
       document.getElementById(`kat-${k}-pagu`).textContent = 'Pagu: ' + fmtRp(d.pagu);
     });
 
+    // Render Matriks Kepatuhan Bulanan (Jan-Des)
+    const tbMat = document.getElementById('tbl-matrix');
+    if (tbMat) {
+      const matrix = res.complianceMatrix || [];
+      const badgeCell = (st) => {
+        if (st === 'SAMA') return '<span class="badge badge-green">✓</span>';
+        if (st === 'SELISIH') return '<span class="badge badge-red">!</span>';
+        if (st === 'BKU') return '<span class="badge badge-blue">BKU</span>';
+        return '<span class="text-slate-300">-</span>';
+      };
+      tbMat.innerHTML = matrix.length === 0
+        ? '<tr><td colspan="15" class="text-center text-slate-400 py-4">Belum ada data sekolah.</td></tr>'
+        : matrix.map(m => `
+          <tr>
+            <td class="font-mono text-xs">${m.npsn}</td>
+            <td class="font-semibold text-xs whitespace-nowrap">${m.namaSekolah}</td>
+            <td><span class="badge ${m.lkk === 'Final' ? 'badge-green' : m.lkk === 'Draft' ? 'badge-amber' : 'badge-slate'}">${m.lkk}</span></td>
+            ${m.months.map(st => `<td class="text-center">${badgeCell(st)}</td>`).join('')}
+          </tr>`).join('');
+    }
+
     const tbSch = document.getElementById('tbl-schools');
     tbSch.innerHTML = res.schools.length === 0
       ? '<tr><td colspan="9" class="text-center text-slate-400 py-6">Belum ada data pagu untuk filter ini.</td></tr>'
@@ -261,11 +310,95 @@ async function exportXlsx() {
   } catch (err) { showToast(err.message, 'error'); }
 }
 
+
+function openSaldoAwalModal() {
+  const sa = (STATE.user && STATE.user.saldoAwal) || { BOSREG: { tunai: 0, bank: 0 }, BOSKIN: { tunai: 0, bank: 0 } };
+  document.getElementById('sa-reg-tunai').value = sa.BOSREG.tunai || 0;
+  document.getElementById('sa-reg-bank').value = sa.BOSREG.bank || 0;
+  document.getElementById('sa-kin-tunai').value = sa.BOSKIN.tunai || 0;
+  document.getElementById('sa-kin-bank').value = sa.BOSKIN.bank || 0;
+  document.getElementById('modal-saldo').classList.remove('hidden');
+}
+
+function closeSaldoAwalModal() {
+  document.getElementById('modal-saldo').classList.add('hidden');
+}
+
+async function submitSaldoAwal() {
+  const saldoAwal = {
+    BOSREG: {
+      tunai: Number(document.getElementById('sa-reg-tunai').value || 0),
+      bank: Number(document.getElementById('sa-reg-bank').value || 0)
+    },
+    BOSKIN: {
+      tunai: Number(document.getElementById('sa-kin-tunai').value || 0),
+      bank: Number(document.getElementById('sa-kin-bank').value || 0)
+    }
+  };
+  const btn = document.getElementById('btn-save-saldo');
+  btn.disabled = true;
+  try {
+    const res = await callGasApi('saveSaldoAwal', { sessionUser: STATE.user, saldoAwal });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) {
+      STATE.user.saldoAwal = res.saldoAwal;
+      localStorage.setItem('BOSP_SESSION', JSON.stringify({ user: STATE.user, masterKoderek: STATE.masterKoderek }));
+      closeSaldoAwalModal();
+    }
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function openGoogleSheet() {
   try {
     const res = await callGasApi('getExportXlsxUrl');
     if (res.success) window.open(res.sheetUrl, '_blank');
   } catch (err) { showToast(err.message, 'error'); }
+}
+
+
+function openSaldoAwalModal() {
+  const sa = (STATE.user && STATE.user.saldoAwal) || { BOSREG: { tunai: 0, bank: 0 }, BOSKIN: { tunai: 0, bank: 0 } };
+  document.getElementById('sa-reg-tunai').value = sa.BOSREG.tunai || 0;
+  document.getElementById('sa-reg-bank').value = sa.BOSREG.bank || 0;
+  document.getElementById('sa-kin-tunai').value = sa.BOSKIN.tunai || 0;
+  document.getElementById('sa-kin-bank').value = sa.BOSKIN.bank || 0;
+  document.getElementById('modal-saldo').classList.remove('hidden');
+}
+
+function closeSaldoAwalModal() {
+  document.getElementById('modal-saldo').classList.add('hidden');
+}
+
+async function submitSaldoAwal() {
+  const saldoAwal = {
+    BOSREG: {
+      tunai: Number(document.getElementById('sa-reg-tunai').value || 0),
+      bank: Number(document.getElementById('sa-reg-bank').value || 0)
+    },
+    BOSKIN: {
+      tunai: Number(document.getElementById('sa-kin-tunai').value || 0),
+      bank: Number(document.getElementById('sa-kin-bank').value || 0)
+    }
+  };
+  const btn = document.getElementById('btn-save-saldo');
+  btn.disabled = true;
+  try {
+    const res = await callGasApi('saveSaldoAwal', { sessionUser: STATE.user, saldoAwal });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) {
+      STATE.user.saldoAwal = res.saldoAwal;
+      localStorage.setItem('BOSP_SESSION', JSON.stringify({ user: STATE.user, masterKoderek: STATE.masterKoderek }));
+      closeSaldoAwalModal();
+    }
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ============================================================================
@@ -474,7 +607,8 @@ async function handleLkkFile(file) {
     const sumItems = items.reduce((a, b) => a + b.pagu, 0);
     if (docTotal === 0) docTotal = sumItems;
 
-    STATE.lkkParsed = { docNpsn, isDraft, docTotal, items, rawTextSample: allLines.slice(0, 120).join('\n') };
+    const archiveFile = await fileToArchivePayload(file);
+    STATE.lkkParsed = { docNpsn, isDraft, docTotal, items, archiveFile, rawTextSample: allLines.slice(0, 120).join('\n') };
     document.getElementById('lkk-doc-total').value = docTotal;
     renderLkkPreview();
     statusEl.textContent = `Selesai membaca ${file.name} (${pages.length} halaman, ${items.length} kode rekening).`;
@@ -537,7 +671,8 @@ async function submitLkk() {
     docNpsn: STATE.lkkParsed.docNpsn,
     docTotal: Number(document.getElementById('lkk-doc-total').value || 0),
     isDraft: STATE.lkkParsed.isDraft,
-    items: STATE.lkkParsed.items
+    items: STATE.lkkParsed.items,
+    archiveFile: STATE.lkkParsed.archiveFile || null
   };
 
   try {
@@ -748,12 +883,19 @@ async function handleBkuFile(file) {
     const stMatch = fullText.match(/Saldo\s+Kas\s+Tunai[^\d]*([\d.,]+)/i);
     const saldoTunaiDoc = stMatch ? parseIndoNumber(stMatch[1]) : 0;
 
+    const archiveFile = await fileToArchivePayload(file);
     const pajakBelumDisetor = Math.max(0, pajakTerima - pajakSetor);
+
+    // Jika saldo awal dari PDF = 0, ambil dari profil Saldo Awal sekolah jika sudah diset
+    if (saldoAwal === 0 && STATE.user && STATE.user.saldoAwal) {
+      const sa = STATE.user.saldoAwal;
+      saldoAwal = Number(sa.BOSREG.tunai || 0) + Number(sa.BOSREG.bank || 0) + Number(sa.BOSKIN.tunai || 0) + Number(sa.BOSKIN.bank || 0);
+    }
 
     STATE.bkuParsed = {
       docNpsn, transactions, rawOutflow, saldoAwal,
       totalPenerimaan: totalPenerimaan + totalBunga + pajakBelumDisetor,
-      totalAdminBank, saldoAkhirDoc,
+      totalAdminBank, saldoAkhirDoc, archiveFile,
       rawTextSample: allLines.slice(0, 120).join('\n')
     };
 
@@ -830,7 +972,64 @@ function renderBkuPreview() {
       </td>
     </tr>`).join('');
 
+  renderBkuEditTable();
   recalcBkuBalance();
+}
+
+function renderBkuEditTable() {
+  const tbody = document.getElementById('bku-edit-tbody');
+  if (!tbody || !STATE.bkuParsed) return;
+  tbody.innerHTML = STATE.bkuParsed.transactions.map((tx, idx) => `
+    <tr>
+      <td><input value="${tx.tanggal || ''}" onchange="updateBkuTx(${idx},'tanggal',this.value)" class="w-24 px-1.5 py-1 border rounded text-xs"></td>
+      <td><input value="${tx.noBukti || ''}" onchange="updateBkuTx(${idx},'noBukti',this.value)" class="w-20 px-1.5 py-1 border rounded text-xs font-mono"></td>
+      <td><input value="${tx.koderek || ''}" onchange="updateBkuTx(${idx},'koderek',this.value)" class="w-36 px-1.5 py-1 border rounded text-xs font-mono" placeholder="5.1.02.xx.xx.xxxx"></td>
+      <td class="text-xs">${tx.tipeTransaksi}</td>
+      <td>
+        <select onchange="updateBkuTx(${idx},'sumberDana',this.value)" class="px-1.5 py-1 border rounded text-xs">
+          <option value="BOSREG" ${tx.sumberDana === 'BOSREG' ? 'selected' : ''}>BOSREG</option>
+          <option value="BOSKIN" ${tx.sumberDana === 'BOSKIN' ? 'selected' : ''}>BOSKIN</option>
+        </select>
+      </td>
+      <td class="text-center">
+        <input type="checkbox" ${tx.isRealisasi ? 'checked' : ''} onchange="updateBkuTx(${idx},'isRealisasi',this.checked)">
+      </td>
+      <td><input type="number" value="${tx.nominal || 0}" onchange="updateBkuTx(${idx},'nominal',Number(this.value||0))" class="w-28 px-1.5 py-1 border rounded text-xs text-right"></td>
+      <td><button type="button" onclick="deleteBkuTx(${idx})" class="text-red-600 hover:text-red-800 text-xs font-bold">✕</button></td>
+    </tr>`).join('');
+}
+
+function updateBkuTx(idx, field, val) {
+  if (!STATE.bkuParsed || !STATE.bkuParsed.transactions[idx]) return;
+  STATE.bkuParsed.transactions[idx][field] = val;
+  renderBkuPreview();
+}
+
+function deleteBkuTx(idx) {
+  if (!STATE.bkuParsed) return;
+  STATE.bkuParsed.transactions.splice(idx, 1);
+  renderBkuPreview();
+}
+
+function addManualBkuRow() {
+  if (!STATE.bkuParsed) {
+    STATE.bkuParsed = { docNpsn: '', transactions: [], rawOutflow: 0, saldoAwal: 0, totalPenerimaan: 0, totalAdminBank: 0, saldoAkhirDoc: 0, archiveFile: null };
+    document.getElementById('bku-preview-card').classList.remove('hidden');
+  }
+  const bln = String(Number(document.getElementById('bku-bulan').value) + 1).padStart(2, '0');
+  const thn = document.getElementById('bku-tahun').value;
+  STATE.bkuParsed.transactions.push({
+    tanggal: `01-${bln}-${thn}`,
+    outOfMonth: false,
+    noBukti: 'MANUAL',
+    koderek: '',
+    tipeTransaksi: 'BELANJA',
+    isRealisasi: true,
+    sumberDana: 'BOSREG',
+    uraian: 'Input koreksi manual',
+    nominal: 0
+  });
+  renderBkuPreview();
 }
 
 function tagBukti(noBukti, sumber) {
@@ -879,19 +1078,34 @@ async function submitBku() {
   btn.disabled = true;
   btn.textContent = 'Menyimpan Realisasi BKU...';
 
+  // Hitung penerimaan Tahap 1 & Tahap 2 otomatis per sumber dana dari transaksi BKU
+  const tahap = { BOSREG: { t1: 0, t2: 0 }, BOSKIN: { t1: 0, t2: 0 } };
+  STATE.bkuParsed.transactions.forEach(tx => {
+    if (tx.tipeTransaksi === 'PENERIMAAN_DANA') {
+      const s = tx.sumberDana === 'BOSKIN' ? 'BOSKIN' : 'BOSREG';
+      if (/Tahap\s*(?:2|II\b)/i.test(tx.uraian || '')) tahap[s].t2 += Number(tx.nominal || 0);
+      else tahap[s].t1 += Number(tx.nominal || 0);
+    }
+  });
+
   const payload = {
     tahun: document.getElementById('bku-tahun').value,
     bulanIdx: Number(document.getElementById('bku-bulan').value),
     docNpsn: STATE.bkuParsed.docNpsn,
     transactions: STATE.bkuParsed.transactions,
+    archiveFile: STATE.bkuParsed.archiveFile || null,
     kasSummary: {
       BOSREG: {
         sisaTunai: Number(document.getElementById('bku-tunai-reg').value || 0),
-        sisaBank: Number(document.getElementById('bku-bank-reg').value || 0)
+        sisaBank: Number(document.getElementById('bku-bank-reg').value || 0),
+        penerimaanTahap1: tahap.BOSREG.t1,
+        penerimaanTahap2: tahap.BOSREG.t2
       },
       BOSKIN: {
         sisaTunai: Number(document.getElementById('bku-tunai-kin').value || 0),
-        sisaBank: Number(document.getElementById('bku-bank-kin').value || 0)
+        sisaBank: Number(document.getElementById('bku-bank-kin').value || 0),
+        penerimaanTahap1: tahap.BOSKIN.t1,
+        penerimaanTahap2: tahap.BOSKIN.t2
       }
     }
   };
@@ -918,6 +1132,7 @@ async function handleSptjmFile(file) {
   statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Membaca dokumen SPTJM (teks/OCR)...';
 
   try {
+    STATE.sptjmArchiveFile = await fileToArchivePayload(file);
     let text = '';
     if (file.type === 'application/pdf') {
       const { pages } = await extractPdfLines(file);
@@ -970,12 +1185,14 @@ async function submitSptjm() {
     belanjaOperasi: Number(document.getElementById('sptjm-operasi').value || 0),
     belanjaModal: Number(document.getElementById('sptjm-modal').value || 0),
     sisaTunai: Number(document.getElementById('sptjm-tunai').value || 0),
-    sisaBank: Number(document.getElementById('sptjm-bank').value || 0)
+    sisaBank: Number(document.getElementById('sptjm-bank').value || 0),
+    archiveFile: STATE.sptjmArchiveFile || null
   };
 
   try {
     const res = await callGasApi('verifySptjm', { sessionUser: STATE.user, payload });
     if (!res.success) return showToast(res.message, 'error');
+    STATE.lastReceipt = res.receipt || null;
     showToast(res.message, res.status === 'Sama' ? 'success' : 'error');
 
     document.getElementById('sptjm-result-card').classList.remove('hidden');
@@ -1045,6 +1262,48 @@ async function approveDraft(npsn, sumberDana, tahun) {
   } catch (err) { showToast(err.message, 'error'); }
 }
 
+
+function openSaldoAwalModal() {
+  const sa = (STATE.user && STATE.user.saldoAwal) || { BOSREG: { tunai: 0, bank: 0 }, BOSKIN: { tunai: 0, bank: 0 } };
+  document.getElementById('sa-reg-tunai').value = sa.BOSREG.tunai || 0;
+  document.getElementById('sa-reg-bank').value = sa.BOSREG.bank || 0;
+  document.getElementById('sa-kin-tunai').value = sa.BOSKIN.tunai || 0;
+  document.getElementById('sa-kin-bank').value = sa.BOSKIN.bank || 0;
+  document.getElementById('modal-saldo').classList.remove('hidden');
+}
+
+function closeSaldoAwalModal() {
+  document.getElementById('modal-saldo').classList.add('hidden');
+}
+
+async function submitSaldoAwal() {
+  const saldoAwal = {
+    BOSREG: {
+      tunai: Number(document.getElementById('sa-reg-tunai').value || 0),
+      bank: Number(document.getElementById('sa-reg-bank').value || 0)
+    },
+    BOSKIN: {
+      tunai: Number(document.getElementById('sa-kin-tunai').value || 0),
+      bank: Number(document.getElementById('sa-kin-bank').value || 0)
+    }
+  };
+  const btn = document.getElementById('btn-save-saldo');
+  btn.disabled = true;
+  try {
+    const res = await callGasApi('saveSaldoAwal', { sessionUser: STATE.user, saldoAwal });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) {
+      STATE.user.saldoAwal = res.saldoAwal;
+      localStorage.setItem('BOSP_SESSION', JSON.stringify({ user: STATE.user, masterKoderek: STATE.masterKoderek }));
+      closeSaldoAwalModal();
+    }
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function addMasterKoderek() {
   const item = {
     koderek: document.getElementById('adm-rek-kode').value,
@@ -1059,6 +1318,48 @@ async function addMasterKoderek() {
       loadAdminData();
     }
   } catch (err) { showToast(err.message, 'error'); }
+}
+
+
+function openSaldoAwalModal() {
+  const sa = (STATE.user && STATE.user.saldoAwal) || { BOSREG: { tunai: 0, bank: 0 }, BOSKIN: { tunai: 0, bank: 0 } };
+  document.getElementById('sa-reg-tunai').value = sa.BOSREG.tunai || 0;
+  document.getElementById('sa-reg-bank').value = sa.BOSREG.bank || 0;
+  document.getElementById('sa-kin-tunai').value = sa.BOSKIN.tunai || 0;
+  document.getElementById('sa-kin-bank').value = sa.BOSKIN.bank || 0;
+  document.getElementById('modal-saldo').classList.remove('hidden');
+}
+
+function closeSaldoAwalModal() {
+  document.getElementById('modal-saldo').classList.add('hidden');
+}
+
+async function submitSaldoAwal() {
+  const saldoAwal = {
+    BOSREG: {
+      tunai: Number(document.getElementById('sa-reg-tunai').value || 0),
+      bank: Number(document.getElementById('sa-reg-bank').value || 0)
+    },
+    BOSKIN: {
+      tunai: Number(document.getElementById('sa-kin-tunai').value || 0),
+      bank: Number(document.getElementById('sa-kin-bank').value || 0)
+    }
+  };
+  const btn = document.getElementById('btn-save-saldo');
+  btn.disabled = true;
+  try {
+    const res = await callGasApi('saveSaldoAwal', { sessionUser: STATE.user, saldoAwal });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) {
+      STATE.user.saldoAwal = res.saldoAwal;
+      localStorage.setItem('BOSP_SESSION', JSON.stringify({ user: STATE.user, masterKoderek: STATE.masterKoderek }));
+      closeSaldoAwalModal();
+    }
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function addSekolah() {
@@ -1078,4 +1379,119 @@ async function addSekolah() {
       loadAdminData();
     }
   } catch (err) { showToast(err.message, 'error'); }
+}
+
+
+function openSaldoAwalModal() {
+  const sa = (STATE.user && STATE.user.saldoAwal) || { BOSREG: { tunai: 0, bank: 0 }, BOSKIN: { tunai: 0, bank: 0 } };
+  document.getElementById('sa-reg-tunai').value = sa.BOSREG.tunai || 0;
+  document.getElementById('sa-reg-bank').value = sa.BOSREG.bank || 0;
+  document.getElementById('sa-kin-tunai').value = sa.BOSKIN.tunai || 0;
+  document.getElementById('sa-kin-bank').value = sa.BOSKIN.bank || 0;
+  document.getElementById('modal-saldo').classList.remove('hidden');
+}
+
+function closeSaldoAwalModal() {
+  document.getElementById('modal-saldo').classList.add('hidden');
+}
+
+async function submitSaldoAwal() {
+  const saldoAwal = {
+    BOSREG: {
+      tunai: Number(document.getElementById('sa-reg-tunai').value || 0),
+      bank: Number(document.getElementById('sa-reg-bank').value || 0)
+    },
+    BOSKIN: {
+      tunai: Number(document.getElementById('sa-kin-tunai').value || 0),
+      bank: Number(document.getElementById('sa-kin-bank').value || 0)
+    }
+  };
+  const btn = document.getElementById('btn-save-saldo');
+  btn.disabled = true;
+  try {
+    const res = await callGasApi('saveSaldoAwal', { sessionUser: STATE.user, saldoAwal });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) {
+      STATE.user.saldoAwal = res.saldoAwal;
+      localStorage.setItem('BOSP_SESSION', JSON.stringify({ user: STATE.user, masterKoderek: STATE.masterKoderek }));
+      closeSaldoAwalModal();
+    }
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+// ============================================================================
+// CETAK BUKTI LAPOR SPJ, GANTI PIN & SALDO AWAL PER SUMBER DANA
+// ============================================================================
+function printSptjmReceipt() {
+  const r = STATE.lastReceipt;
+  if (!r) return showToast('Lakukan verifikasi SPTJM terlebih dahulu sebelum mencetak bukti lapor.', 'error');
+  const w = window.open('', '_blank', 'width=760,height=680');
+  w.document.write(`
+    <!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>Bukti Lapor SPJ BOSP</title>
+    <style>
+      body { font-family: Arial, sans-serif; color: #111; padding: 32px; line-height: 1.5; }
+      h2, h3 { margin: 0; text-align: center; }
+      .sub { text-align: center; font-size: 12px; color: #444; border-bottom: 2px solid #111; padding-bottom: 12px; margin-bottom: 20px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+      td, th { border: 1px solid #cbd5e1; padding: 8px 10px; }
+      th { background: #f1f5f9; text-align: left; }
+      .num { text-align: right; }
+      .status { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: bold; font-size: 13px;
+        background: ${r.status === 'Sama' ? '#dcfce7; color: #166534;' : '#fee2e2; color: #991b1b;'} }
+      .foot { margin-top: 32px; font-size: 12px; color: #444; display: flex; justify-content: space-between; }
+      @media print { button { display: none; } }
+    </style></head><body>
+      <h2>TANDA TERIMA PELAPORAN SPJ BOSP</h2>
+      <h3>CABANG DINAS PENDIDIKAN WILAYAH JEMBER</h3>
+      <div class="sub">Nomor Bukti: <strong>${r.nomorBukti}</strong> · Waktu Lapor: ${r.waktu}</div>
+      <table>
+        <tr><th width="35%">NPSN / Nama Sekolah</th><td>${r.npsn} — <strong>${r.namaSekolah}</strong></td></tr>
+        <tr><th>Periode Laporan</th><td>Bulan ${r.bulan} Tahun ${r.tahun}</td></tr>
+        <tr><th>Status Verifikasi (BKU vs SPTJM)</th><td><span class="status">${r.status}</span></td></tr>
+        <tr><th>Saldo Awal</th><td class="num">${fmtRp(r.saldoAwal)}</td></tr>
+        <tr><th>Penerimaan Tahap I / Tahap II</th><td class="num">${fmtRp(r.tahap1)} / ${fmtRp(r.tahap2)}</td></tr>
+        <tr><th>Belanja Operasi (BBJ)</th><td class="num">${fmtRp(r.operasi)}</td></tr>
+        <tr><th>Belanja Modal (BMA + BML)</th><td class="num">${fmtRp(r.modal)}</td></tr>
+        <tr><th>Sisa Kas Tunai / Sisa Bank</th><td class="num">${fmtRp(r.sisaTunai)} / ${fmtRp(r.sisaBank)}</td></tr>
+      </table>
+      <div class="foot">
+        <div>Dokumen ini dicetak otomatis oleh Sistem Penatausahaan BOSP Cabdin Jember.</div>
+        <div><button onclick="window.print()" style="padding:8px 16px;background:#1e3a8a;color:#fff;border:none;border-radius:6px;cursor:pointer;">🖨️ Cetak / Simpan PDF</button></div>
+      </div>
+    </body></html>
+  `);
+  w.document.close();
+}
+
+function openPinModal() {
+  document.getElementById('pin-old').value = '';
+  document.getElementById('pin-new').value = '';
+  document.getElementById('pin-confirm').value = '';
+  document.getElementById('modal-pin').classList.remove('hidden');
+}
+
+function closePinModal() {
+  document.getElementById('modal-pin').classList.add('hidden');
+}
+
+async function submitChangePin() {
+  const oldPin = document.getElementById('pin-old').value.trim();
+  const newPin = document.getElementById('pin-new').value.trim();
+  const confirmPin = document.getElementById('pin-confirm').value.trim();
+  if (newPin.length < 4) return showToast('PIN baru minimal 4 karakter.', 'error');
+  if (newPin !== confirmPin) return showToast('Konfirmasi PIN baru tidak cocok.', 'error');
+  const btn = document.getElementById('btn-save-pin');
+  btn.disabled = true;
+  try {
+    const res = await callGasApi('changePin', { sessionUser: STATE.user, oldPin, newPin });
+    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) closePinModal();
+  } catch (err) {
+    showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }
