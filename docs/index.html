@@ -78,6 +78,8 @@
           <button class="nav-btn role-operator" data-tab="bku" onclick="switchTab('bku')">2. Unggah BKU</button>
           <button class="nav-btn role-operator" data-tab="sptjm" onclick="switchTab('sptjm')">3. Unggah SPTJM</button>
           <button class="nav-btn role-admin hidden" data-tab="admin" onclick="switchTab('admin')">⚙️ Admin Cabdin</button>
+          <button class="nav-btn role-operator" onclick="openSaldoAwalModal()">💰 Saldo Awal</button>
+          <button class="nav-btn" onclick="openPinModal()">🔑 Ganti PIN</button>
           <button class="nav-btn text-red-600" onclick="logout()">Keluar</button>
         </nav>
       </div>
@@ -162,6 +164,32 @@
               <div id="kat-bml-real" class="font-bold text-sm text-slate-900">Rp 0</div>
               <div id="kat-bml-pagu" class="text-xs text-slate-500">Pagu: Rp 0</div>
             </div>
+          </div>
+        </div>
+
+        <div class="card p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 class="font-bold text-sm text-slate-800">📅 Matriks Kepatuhan Pelaporan Bulanan (Jan–Des)</h2>
+            <div class="flex items-center gap-2 text-[11px]">
+              <span class="badge badge-green">Sama</span>
+              <span class="badge badge-red">Selisih</span>
+              <span class="badge badge-blue">BKU</span>
+              <span class="badge badge-slate">Belum</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>NPSN</th><th>Nama Sekolah</th><th>LKK</th>
+                  <th>JAN</th><th>FEB</th><th>MAR</th><th>APR</th><th>MEI</th><th>JUN</th>
+                  <th>JUL</th><th>AGU</th><th>SEP</th><th>OKT</th><th>NOV</th><th>DES</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-matrix">
+                <tr><td colspan="15" class="text-center text-slate-400 py-4">Memuat matriks kepatuhan...</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
 
@@ -399,6 +427,28 @@
             </div>
           </div>
 
+          <!-- EDIT CEPAT BARIS TRANSAKSI BKU (KHUSUS PERBAIKAN OCR / MANUAL) -->
+          <details class="p-3 bg-slate-50 rounded-lg border border-slate-200">
+            <summary class="cursor-pointer font-bold text-xs text-blue-900 flex items-center justify-between">
+              <span>✏️ Edit Rincian Baris Transaksi BKU (Perbaiki Hasil OCR / Tambah Baris Manual)</span>
+            </summary>
+            <div class="mt-3 space-y-2">
+              <div class="flex justify-end">
+                <button type="button" onclick="addManualBkuRow()" class="px-3 py-1 bg-blue-900 text-white rounded text-xs font-semibold">+ Tambah Baris Transaksi</button>
+              </div>
+              <div class="table-wrap max-h-72">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Tgl</th><th>No. Bukti</th><th>Kode Rekening</th><th>Tipe</th><th>Sumber</th><th>Realisasi?</th><th class="num">Nominal (Rp)</th><th>Hapus</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bku-edit-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+
           <div class="flex justify-end pt-2 border-t border-slate-200">
             <button id="btn-confirm-bku" onclick="submitBku()"
               class="px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-sm font-semibold">
@@ -486,9 +536,12 @@
         </div>
 
         <div id="sptjm-result-card" class="card p-5 hidden space-y-3">
-          <div class="flex items-center justify-between">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="font-bold text-sm text-slate-900">Hasil Pencocokan SPTJM vs BKU (Lembar GABUNGAN)</h3>
-            <span id="sptjm-status-badge" class="badge"></span>
+            <div class="flex items-center gap-2">
+              <span id="sptjm-status-badge" class="badge"></span>
+              <button type="button" onclick="printSptjmReceipt()" class="px-3 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded text-xs font-semibold">🖨️ Cetak Bukti Lapor SPJ</button>
+            </div>
           </div>
           <table class="data-table">
             <thead>
@@ -559,6 +612,67 @@
       </section>
 
     </main>
+  </div>
+
+  <!-- MODAL GANTI PIN -->
+  <div id="modal-pin" class="fixed inset-0 z-50 hidden bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="card w-full max-w-sm p-6 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-sm text-slate-900">🔑 Ganti PIN Akses</h3>
+        <button onclick="closePinModal()" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+      </div>
+      <div class="space-y-3 text-xs">
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">PIN Lama</label>
+          <input id="pin-old" type="password" class="w-full px-3 py-2 border rounded-lg">
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">PIN Baru (min. 4 karakter)</label>
+          <input id="pin-new" type="password" class="w-full px-3 py-2 border rounded-lg">
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Ulangi PIN Baru</label>
+          <input id="pin-confirm" type="password" class="w-full px-3 py-2 border rounded-lg">
+        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button onclick="closePinModal()" class="px-3 py-2 bg-slate-100 rounded-lg text-xs font-semibold">Batal</button>
+        <button id="btn-save-pin" onclick="submitChangePin()" class="px-4 py-2 bg-blue-900 text-white rounded-lg text-xs font-semibold">Simpan PIN</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL SALDO AWAL PER SUMBER DANA -->
+  <div id="modal-saldo" class="fixed inset-0 z-50 hidden bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="card w-full max-w-md p-6 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-sm text-slate-900">💰 Saldo Awal Kas per Sumber Dana</h3>
+        <button onclick="closeSaldoAwalModal()" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+      </div>
+      <p class="text-xs text-slate-500">Masukkan saldo awal kas tunai dan bank awal tahun untuk masing-masing sumber dana (BOSREG dan BOSKIN) agar rekonsiliasi saldo BKU tetap seimbang.</p>
+      <div class="grid grid-cols-2 gap-3 text-xs">
+        <div>
+          <label class="block font-semibold text-emerald-800 mb-1">Tunai BOSREG (Rp)</label>
+          <input id="sa-reg-tunai" type="number" value="0" class="w-full px-3 py-2 border rounded-lg">
+        </div>
+        <div>
+          <label class="block font-semibold text-emerald-800 mb-1">Bank BOSREG (Rp)</label>
+          <input id="sa-reg-bank" type="number" value="0" class="w-full px-3 py-2 border rounded-lg">
+        </div>
+        <div>
+          <label class="block font-semibold text-amber-800 mb-1">Tunai BOSKIN (Rp)</label>
+          <input id="sa-kin-tunai" type="number" value="0" class="w-full px-3 py-2 border rounded-lg">
+        </div>
+        <div>
+          <label class="block font-semibold text-amber-800 mb-1">Bank BOSKIN (Rp)</label>
+          <input id="sa-kin-bank" type="number" value="0" class="w-full px-3 py-2 border rounded-lg">
+        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeSaldoAwalModal()" class="px-3 py-2 bg-slate-100 rounded-lg text-xs font-semibold">Batal</button>
+        <button id="btn-save-saldo" onclick="submitSaldoAwal()" class="px-4 py-2 bg-emerald-700 text-white rounded-lg text-xs font-semibold">Simpan Saldo Awal</button>
+      </div>
+    </div>
   </div>
 
   <script src="./config.js"></script>
