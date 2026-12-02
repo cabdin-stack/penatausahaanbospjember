@@ -75,6 +75,7 @@ document.getElementById('login-form').addEventListener('submit', function (e) {
       if (!res.success) return showToast(res.message, 'error');
       STATE.user = res.user;
       STATE.masterKoderek = res.masterKoderek || {};
+      try { sessionStorage.setItem('BOSP_SESSION', JSON.stringify({ user: STATE.user, masterKoderek: STATE.masterKoderek })); } catch (e) {}
       enterApp();
     })
     .withFailureHandler(err => {
@@ -101,9 +102,25 @@ function enterApp() {
 
 function logout() {
   STATE.user = null;
+  STATE.masterKoderek = {};
+  try { sessionStorage.removeItem('BOSP_SESSION'); } catch (e) {}
   document.getElementById('view-app').classList.add('hidden');
   document.getElementById('view-login').classList.remove('hidden');
 }
+
+window.addEventListener('DOMContentLoaded', () => {
+  try {
+    const saved = sessionStorage.getItem('BOSP_SESSION');
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (parsed && parsed.user && parsed.user.npsn) {
+        STATE.user = parsed.user;
+        STATE.masterKoderek = parsed.masterKoderek || {};
+        enterApp();
+      }
+    }
+  } catch (e) {}
+});
 
 function switchTab(tab) {
   ['dashboard', 'lkk', 'bku', 'sptjm', 'admin'].forEach(t => {
