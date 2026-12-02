@@ -280,7 +280,16 @@ async function extractPdfLines(file) {
       r.items.sort((a, b) => a.x - b.x);
       return r.items.map(i => i.str).join(' ');
     });
-    pages.push({ pageNum: p, lines, rawText: lines.join('\n'), pageObj: page });
+    pages.push({
+      pageNum: p,
+      width: page.getViewport({ scale: 1.0 }).width,
+      lines,
+      rawText: lines.join('\n'),
+      rawItems: tc.items
+        .filter(it => it.str && it.str.trim())
+        .map(it => ({ x: it.transform[4], y: it.transform[5], str: it.str.trim() })),
+      pageObj: page
+    });
   }
   return { pdf, pages };
 }
@@ -324,89 +333,76 @@ async function handleLkkFile(file) {
       }
     }
 
-    // Pola kode rekening LKK 2.2.1 ARKAS:
-    // 1) Utuh: 5.1.02.01.01.0001
-    // 2) Terpotong 15+2 karakter (paling umum di ARKAS): "5.1.02.01.01.00" + baris berikutnya "01 ..."
-    // 3) Terpotong di titik: "5.1.02.01.01." + baris berikutnya "0001 ..."
-    const rekFullRegex = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{4})\b/;
-    const rekSplit15Regex = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{2})(?!\d)/;
-    const rekSplitDotRegex = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.?)(?!\d)/;
-    const amountRegex = /\b\d{1,3}(?:\.\d{3})+(?:,\d{2})?\b/g;
-
-    const getAmountFromLine = (txt) => {
-      const cleaned = txt.replace(rekFullRegex, '').replace(rekSplit15Regex, '');
-      const nums = cleaned.match(amountRegex);
-      if (!nums || nums.length === 0) return 0;
-      return parseIndoNumber(nums[nums.length - 1]);
-    };
+    // Ekstraksi berbasis koordinat (X, Y) kolom tabel LKK 2.2.1 ARKAS:
+    // Kolom 1 (kiri): kode rekening 15+2 baris (misal "5.1.02.01.01.00" di atas, "01" di bawah)
+    // Kolom 2 (tengah): uraian (sering rata tengah vertikal di antara baris 1 dan baris 2 kode rekening)
+    // Kolom 6 (kanan, x > 72% lebar halaman): nominal Jumlah (Rp)
+    const rekFullRegex = /^(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{4})$/;
+    const rekSplit15Regex = /^(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{2})$/;
+    const rekSplitDotRegex = /^(5\.\d\.\d{2}\.\d{2}\.\d{2}\.?)$/;
+    const amountOnlyRegex = /^\d{1,3}(?:\.\d{3})+(?:,\d{2})?$/;
 
     const itemsMap = {};
-    for (let i = 0; i < allLines.length; i++) {
-      const line = allLines[i].trim();
-      let koderek = '';
-      let blockStart = i;
-      let blockEnd = i;
-      let combinedUraian = '';
 
-      const mFull = line.match(rekFullRegex);
-      if (mFull) {
-        koderek = mFull[1];
-        combinedUraian = line.replace(rekFullRegex, '').trim();
-      } else {
-        const m15 = line.match(rekSplit15Regex);
-        if (m15 && i + 1 < allLines.length) {
-          const nextLine = allLines[i + 1].trim();
-          const m2 = nextLine.match(/^(\d{2})\b/);
-          if (m2) {
-            koderek = m15[1] + m2[1];
-            blockEnd = i + 1;
-            combinedUraian = (line.replace(rekSplit15Regex, '') + ' ' + nextLine.replace(/^(\d{2})\b/, '')).trim();
-          }
-        }
-        if (!koderek) {
-          const mDot = line.match(rekSplitDotRegex);
-          if (mDot && i + 1 < allLines.length) {
-            const nextLine = allLines[i + 1].trim();
-            const m4 = nextLine.match(/^\.?(\d{4})\b/);
-            if (m4) {
-              koderek = mDot[1].replace(/\.$/, '') + '.' + m4[1];
-              blockEnd = i + 1;
-              combinedUraian = (line.replace(rekSplitDotRegex, '') + ' ' + nextLine.replace(/^\.?(\d{4})\b/, '')).trim();
-            }
-          }
-        }
-      }
+    pages.forEach(pg => {
+      const items = pg.rawItems || [];
+      const col6MinX = (pg.width || 595) * 0.72;
 
-      if (koderek) {
-        // Cari angka Jumlah (Rp) pada baris kode rekening atau hingga 4 baris uraian di bawahnya
-        let pagu = 0;
-        for (let j = blockStart; j <= Math.min(blockEnd + 4, allLines.length - 1); j++) {
-          if (j > blockEnd && (rekFullRegex.test(allLines[j]) || rekSplit15Regex.test(allLines[j]))) break;
-          const val = getAmountFromLine(allLines[j]);
-          if (val > 0) {
-            pagu = val;
-            if (j > blockEnd) combinedUraian += ' ' + allLines[j];
-            blockEnd = j;
-            break;
-          } else if (j > blockEnd) {
-            combinedUraian += ' ' + allLines[j];
+      items.forEach(it => {
+        let koderek = '';
+        let yTop = it.y;
+        let yBot = it.y;
+
+        if (rekFullRegex.test(it.str)) {
+          koderek = it.str;
+        } else if (rekSplit15Regex.test(it.str)) {
+          // Cari 2 digit lanjutan tepat di bawahnya pada kolom X yang sama
+          const suf = items
+            .filter(o => /^\d{2}$/.test(o.str) && Math.abs(o.x - it.x) <= 15 && o.y < it.y && (it.y - o.y) <= 22)
+            .sort((a, b) => (it.y - a.y) - (it.y - b.y))[0];
+          if (suf) {
+            koderek = it.str + suf.str;
+            yBot = suf.y;
+          }
+        } else if (rekSplitDotRegex.test(it.str)) {
+          const suf = items
+            .filter(o => /^\.?\d{4}$/.test(o.str) && Math.abs(o.x - it.x) <= 15 && o.y < it.y && (it.y - o.y) <= 22)
+            .sort((a, b) => (it.y - a.y) - (it.y - b.y))[0];
+          if (suf) {
+            koderek = it.str.replace(/\.$/, '') + '.' + suf.str.replace(/^\./, '');
+            yBot = suf.y;
           }
         }
 
-        i = blockEnd;
-        if (pagu <= 0) continue;
+        if (!koderek) return;
 
+        const yMid = (yTop + yBot) / 2;
+
+        // Cari nominal Jumlah (Rp) di kolom paling kanan (Kolom 6) yang sejajar secara vertikal
+        const amtCandidates = items
+          .filter(o => o.x >= col6MinX && amountOnlyRegex.test(o.str) && Math.abs(o.y - yMid) <= 22)
+          .sort((a, b) => Math.abs(a.y - yMid) - Math.abs(b.y - yMid));
+
+        const pagu = amtCandidates.length > 0 ? parseIndoNumber(amtCandidates[0].str) : 0;
+        if (pagu <= 0) return;
+
+        // Ambil uraian dari tabel induk Cabdin jika tersedia; jika belum ada, kumpulkan teks Kolom 2
         const masterRef = STATE.masterKoderek[koderek];
-        const cleanUraian = combinedUraian.replace(amountRegex, '').replace(/\s+/g, ' ').trim();
-        const uraian = masterRef && masterRef.uraian ? masterRef.uraian : maskPIIClient(cleanUraian);
+        let uraian = masterRef && masterRef.uraian ? masterRef.uraian : '';
+        if (!uraian) {
+          const uraianTokens = items
+            .filter(o => o.x > it.x + 45 && o.x < col6MinX - 80 && o.y <= yTop + 8 && o.y >= yBot - 16)
+            .sort((a, b) => Math.abs(b.y - a.y) > 3 ? b.y - a.y : a.x - b.x);
+          uraian = maskPIIClient(uraianTokens.map(o => o.str).join(' '));
+        }
 
         if (!itemsMap[koderek]) {
           itemsMap[koderek] = { koderek, kodeBelanja: classifyKodeBelanja(koderek), uraian, pagu };
         } else {
           itemsMap[koderek].pagu += pagu;
         }
-      }
-    }
+      });
+    });
 
     const items = Object.values(itemsMap);
     const sumItems = items.reduce((a, b) => a + b.pagu, 0);
