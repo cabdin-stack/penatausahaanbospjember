@@ -331,8 +331,21 @@ async function handleLkkFile(file) {
 
   try {
     const { pages } = await extractPdfLines(file);
-    const allLines = pages.flatMap(p => p.lines);
-    const fullText = allLines.join('\n');
+    let allLines = pages.flatMap(p => p.lines);
+    let fullText = allLines.join('\n');
+    let isScannedLkk = false;
+
+    // Fallback OCR otomatis jika LKK 2.2.1 yang diunggah berupa PDF hasil pindaian (scan)
+    if (fullText.trim().length < 100) {
+      isScannedLkk = true;
+      allLines = [];
+      for (let idx = 0; idx < pages.length; idx++) {
+        statusEl.innerHTML = `<span class="spinner align-middle mr-2"></span> LKK terdeteksi sebagai hasil pindaian. Menjalankan OCR halaman ${idx + 1} dari ${pages.length}...`;
+        const ocrText = await runOcrOnPdfPage(pages[idx].pageObj);
+        ocrText.split(/\r?\n/).map(s => s.trim()).filter(Boolean).forEach(l => allLines.push(l));
+      }
+      fullText = allLines.join('\n');
+    }
 
     const isDraft = /\bDRAFT\b/i.test(fullText);
     const npsnMatch = fullText.match(/(?:NPSN|Organisasi)\s*[:\-]?\s*(\d{8})/i);
@@ -420,6 +433,43 @@ async function handleLkkFile(file) {
       });
     });
 
+    // Jika LKK hasil scan (OCR tidak punya koordinat rawItems), parse dari allLines hasil OCR
+    if (isScannedLkk && Object.keys(itemsMap).length === 0) {
+      const rFull = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{4})/;
+      const r15 = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{2})(?!\d)/;
+      const rAmt = /\b\d{1,3}(?:\.\d{3})+(?:,\d{2})?\b/g;
+      for (let i = 0; i < allLines.length; i++) {
+        const ln = allLines[i];
+        let koderek = '';
+        let endIdx = i;
+        const mf = ln.match(rFull);
+        if (mf) {
+          koderek = mf[1];
+        } else {
+          const m15 = ln.match(r15);
+          if (m15) {
+            for (let k = i + 1; k <= Math.min(i + 2, allLines.length - 1); k++) {
+              const m2 = allLines[k].match(/^(\d{2})\b/);
+              if (m2) { koderek = m15[1] + m2[1]; endIdx = k; break; }
+            }
+          }
+        }
+        if (koderek) {
+          let pagu = 0;
+          for (let j = i; j <= Math.min(endIdx + 3, allLines.length - 1); j++) {
+            const nums = allLines[j].replace(rFull, '').replace(r15, '').match(rAmt);
+            if (nums && nums.length > 0) { pagu = parseIndoNumber(nums[nums.length - 1]); break; }
+          }
+          if (pagu > 0) {
+            const ref = STATE.masterKoderek[koderek];
+            const uraian = ref && ref.uraian ? ref.uraian : maskPIIClient(ln.replace(rFull, '').replace(r15, '').replace(rAmt, '').trim());
+            if (!itemsMap[koderek]) itemsMap[koderek] = { koderek, kodeBelanja: classifyKodeBelanja(koderek), uraian, pagu };
+            else itemsMap[koderek].pagu += pagu;
+          }
+        }
+      }
+    }
+
     const items = Object.values(itemsMap);
     const sumItems = items.reduce((a, b) => a + b.pagu, 0);
     if (docTotal === 0) docTotal = sumItems;
@@ -504,103 +554,207 @@ async function submitLkk() {
 }
 
 // ============================================================================
-// LANGKAH 2: PARSER BKU BULANAN
+// LANGKAH 2: PARSER BKU BULANAN (HYBRID PDF BERTEKS + OCR HALAMAN PINDAIAN)
 // ============================================================================
 async function handleBkuFile(file) {
   if (!file) return;
   const statusEl = document.getElementById('bku-file-status');
-  statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Membaca transaksi BKU & menyaring non-belanja...';
+  statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Membaca PDF BKU...';
 
   try {
     const { pages } = await extractPdfLines(file);
-    const allLines = pages.flatMap(p => p.lines);
+    const allLines = [];
+    let ocrUsed = false;
+
+    for (let idx = 0; idx < pages.length; idx++) {
+      const pg = pages[idx];
+      if (pg.rawText.trim().length < 60) {
+        ocrUsed = true;
+        statusEl.innerHTML = `<span class="spinner align-middle mr-2"></span> PDF terdeteksi sebagai hasil pindaian (scan). Menjalankan OCR halaman ${idx + 1} dari ${pages.length}...`;
+        const ocrText = await runOcrOnPdfPage(pg.pageObj);
+        pg.ocrText = ocrText;
+        ocrText.split(/\r?\n/).map(s => s.trim()).filter(Boolean).forEach(l => allLines.push(l));
+      } else {
+        pg.lines.forEach(l => allLines.push(l));
+      }
+    }
+
     const fullText = allLines.join('\n');
 
     const npsnMatch = fullText.match(/NPSN\s*[:\-]?\s*(\d{8})/i);
     const docNpsn = npsnMatch ? npsnMatch[1] : '';
 
+    // Deteksi apakah kepala BKU hanya memuat 1 sumber dana (PRD Bagian 2)
     const hasReg = /BOSP?\s*Reguler|BOSREG/i.test(fullText);
     const hasKin = /BOSP?\s*Kinerja|BOSKIN/i.test(fullText);
     const defaultSumber = (hasKin && !hasReg) ? 'BOSKIN' : 'BOSREG';
 
     const bulanIdx = Number(document.getElementById('bku-bulan').value);
-    const rekRegex = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{4})/;
-    const dateRegex = /^(\d{2}[-\/]\d{2}[-\/]\d{4})/;
+    const rekFullRegex = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{4})/;
+    const rek15Regex = /(5\.\d\.\d{2}\.\d{2}\.\d{2}\.\d{2})(?!\d)/;
+    const dateRegex = /(\d{2}[-\/]\d{2}[-\/]\d{4})/;
     const buktiRegex = /\b([A-Z]{2,5}\d{2,6})\b/;
+    const numTokenRegex = /\b\d{1,3}(?:\.\d{3})+(?:,\d{2})?\b|\b0\b/g;
+
+    // Gabungkan baris-baris yang merupakan lanjutan dari baris bertanggal (misal kode rekening 15+2 atau uraian 2 baris)
+    const rowBlocks = [];
+    let currentBlock = null;
+    for (let i = 0; i < allLines.length; i++) {
+      const line = allLines[i];
+      if (dateRegex.test(line)) {
+        if (currentBlock) rowBlocks.push(currentBlock);
+        currentBlock = { lines: [line] };
+      } else if (currentBlock) {
+        // Berhenti menempel jika masuk ke footer/jumlah/penutup halaman
+        if (/^(Jumlah|Pada\s+hari|Saldo\s+Buku|BKU\s+|Halaman\s+\d|1\s+2\s+3)/i.test(line)) {
+          rowBlocks.push(currentBlock);
+          currentBlock = null;
+        } else if (currentBlock.lines.length < 4) {
+          currentBlock.lines.push(line);
+        }
+      }
+    }
+    if (currentBlock) rowBlocks.push(currentBlock);
 
     const transactions = [];
     let rawOutflow = 0, totalPenerimaan = 0, totalBunga = 0, totalAdminBank = 0, pajakTerima = 0, pajakSetor = 0, saldoAwal = 0;
 
-    for (let i = 0; i < allLines.length; i++) {
-      const line = allLines[i];
-      if (/Saldo\s+(Awal|Bulan\s+Lalu)/i.test(line)) {
-        const nums = line.match(/\d{1,3}(?:\.\d{3})+(?:,\d{2})?/g);
-        if (nums && nums.length > 0 && saldoAwal === 0) saldoAwal = parseIndoNumber(nums[nums.length - 1]);
-        continue;
-      }
-
-      const dMatch = line.match(dateRegex);
-      if (!dMatch) continue;
-
+    rowBlocks.forEach((blk, idx) => {
+      const joined = blk.lines.join(' ').replace(/\s+/g, ' ').trim();
+      const dMatch = joined.match(dateRegex);
+      if (!dMatch) return;
       const tanggal = dMatch[1];
       const parts = tanggal.split(/[-\/]/);
       const txMonth = parseInt(parts[1], 10) - 1;
       const outOfMonth = !isNaN(txMonth) && txMonth !== bulanIdx;
 
-      const rMatch = line.match(rekRegex);
-      const koderek = rMatch ? rMatch[1] : '';
-      const bMatch = line.match(buktiRegex);
-      const noBukti = bMatch ? bMatch[1] : ('ROW-' + (i + 1));
+      // Deteksi Saldo Awal (Saldo Bank/Tunai Bulan Lalu)
+      if (/Saldo\s+(Awal|Bank\s+Bulan|Tunai\s+Bulan|Bulan\s+Lalu)/i.test(joined)) {
+        const nums = joined.replace(dateRegex, '').match(numTokenRegex) || [];
+        if (nums.length > 0) {
+          saldoAwal += parseIndoNumber(nums[nums.length - 1]);
+        }
+        return;
+      }
 
-      const nums = line.match(/-?\d{1,3}(?:\.\d{3})+(?:,\d{2})?/g) || [];
-      if (nums.length === 0) continue;
-      const nominal = nums.length >= 2 ? parseIndoNumber(nums[nums.length - 2]) : parseIndoNumber(nums[0]);
+      // Ekstrak kode rekening (utuh 17 karakter ATAU 15+2 karakter yang terpisah spasi/baris)
+      let koderek = '';
+      const mFull = joined.match(rekFullRegex);
+      if (mFull) {
+        koderek = mFull[1];
+      } else {
+        const m15 = joined.match(rek15Regex);
+        if (m15) {
+          const after15 = joined.slice(joined.indexOf(m15[1]) + m15[1].length);
+          const m2 = after15.match(/^\s*(\d{2})\b/);
+          if (m2) {
+            koderek = m15[1] + m2[1];
+          } else {
+            // Cek baris kedua/ketiga dalam blok yang diawali 2 digit (kasus tabel 2-baris di OCR/PDF)
+            for (let b = 1; b < blk.lines.length; b++) {
+              const m2Line = blk.lines[b].match(/(?:^|\s)(\d{2})(?:\s|$)/);
+              if (m2Line) {
+                koderek = m15[1] + m2Line[1];
+                break;
+              }
+            }
+          }
+        }
+      }
 
-      const isTarikTunai = /Tarik\s+Tunai/i.test(line);
-      const isPergeseran = /Pergeseran\s+Uang/i.test(line);
-      const isTerimaPajak = /Terima\s+(Pajak|PPN|PPh|SIPLah)/i.test(line);
-      const isSetorPajak = /Setor\s+(Pajak|PPN|PPh|SIPLah)/i.test(line);
-      const isBunga = /Bunga\s+Bank/i.test(line) && !/Pajak/i.test(line);
-      const isAdminBank = /(Pajak\s+Bunga|Biaya\s+Admin|Admin\s+Bank)/i.test(line);
-      const isPenerimaanDana = /(Terima\s+Dana|Penerimaan\s+BOSP|Tahap\s+[12I]+)/i.test(line);
+      const bMatch = joined.match(buktiRegex);
+      const noBukti = bMatch ? bMatch[1] : ('ROW-' + (idx + 1));
+
+      // Ambil angka-angka di 3 kolom kanan (Penerimaan | Pengeluaran | Saldo) setelah membersihkan tanggal & kode
+      const cleanForNum = joined
+        .replace(dateRegex, '')
+        .replace(rekFullRegex, '')
+        .replace(rek15Regex, '')
+        .replace(/\b\d{2}\.\d{2}\.\d{2}\.?\b/g, '') // kode kegiatan misal 06.07.01.
+        .replace(/\b\d{12,18}\b/g, '');              // NIK/NIP
+      const nums = cleanForNum.match(numTokenRegex) || [];
+      if (nums.length === 0) return;
+
+      const parsedNums = nums.map(parseIndoNumber);
+      // Kolom kanan BKU: [..., Penerimaan, Pengeluaran, Saldo]
+      const colPenerimaan = parsedNums.length >= 3 ? parsedNums[parsedNums.length - 3] : 0;
+      const colPengeluaran = parsedNums.length >= 2 ? parsedNums[parsedNums.length - 2] : parsedNums[0];
+
+      // Klasifikasi Filter Transaksi (PRD 7.2)
+      const isTarikTunai = /Tarik\s+Tunai/i.test(joined);
+      const isPergeseran = /Pergeseran\s+Uang/i.test(joined);
+      const isTerimaPajak = /Terima\s+(Pajak|PPN|PPh|SIPLah)/i.test(joined);
+      const isSetorPajak = /Setor\s+(Pajak|PPN|PPh|SIPLah)/i.test(joined);
+      const isBunga = /Bunga\s+Bank/i.test(joined) && !/Pajak/i.test(joined);
+      const isAdminBank = /(Pajak\s+Bunga|Biaya\s+Admin|Admin\s+Bank)/i.test(joined);
+      const isPenerimaanDana = /(Terima\s+Dana|Penerimaan\s+BOSP|Tahap\s+[12I]+)/i.test(joined);
 
       let tipeTransaksi = 'BELANJA';
       let isRealisasi = false;
+      let nominal = colPengeluaran;
 
-      if (isTarikTunai) { tipeTransaksi = 'TARIK_TUNAI'; rawOutflow += nominal; }
-      else if (isPergeseran) { tipeTransaksi = 'PERGESERAN_BANK'; rawOutflow += nominal; }
-      else if (isTerimaPajak) { tipeTransaksi = 'TERIMA_PAJAK_SIPLAH'; pajakTerima += nominal; }
-      else if (isSetorPajak) { tipeTransaksi = 'SETOR_PAJAK_SIPLAH'; pajakSetor += nominal; rawOutflow += nominal; }
-      else if (isBunga) { tipeTransaksi = 'BUNGA_BANK'; totalBunga += nominal; }
-      else if (isAdminBank) { tipeTransaksi = 'ADMIN_BANK'; totalAdminBank += nominal; }
-      else if (isPenerimaanDana) { tipeTransaksi = 'PENERIMAAN_DANA'; totalPenerimaan += nominal; }
-      else if (koderek) { tipeTransaksi = 'BELANJA'; isRealisasi = true; rawOutflow += nominal; }
-      else { continue; }
+      if (isTarikTunai) {
+        tipeTransaksi = 'TARIK_TUNAI';
+        nominal = colPengeluaran || colPenerimaan;
+        rawOutflow += nominal;
+      } else if (isPergeseran) {
+        tipeTransaksi = 'PERGESERAN_BANK';
+        nominal = colPenerimaan || colPengeluaran;
+      } else if (isTerimaPajak) {
+        tipeTransaksi = 'TERIMA_PAJAK_SIPLAH';
+        nominal = colPenerimaan || colPengeluaran;
+        pajakTerima += nominal;
+      } else if (isSetorPajak) {
+        tipeTransaksi = 'SETOR_PAJAK_SIPLAH';
+        nominal = colPengeluaran || colPenerimaan;
+        pajakSetor += nominal;
+        rawOutflow += nominal;
+      } else if (isBunga) {
+        tipeTransaksi = 'BUNGA_BANK';
+        nominal = colPenerimaan;
+        totalBunga += nominal;
+      } else if (isAdminBank) {
+        tipeTransaksi = 'ADMIN_BANK';
+        nominal = colPengeluaran;
+        totalAdminBank += nominal;
+      } else if (isPenerimaanDana) {
+        tipeTransaksi = 'PENERIMAAN_DANA';
+        nominal = colPenerimaan || colPengeluaran;
+        totalPenerimaan += nominal;
+      } else if (koderek || /^BPU|^BNU/i.test(noBukti)) {
+        tipeTransaksi = 'BELANJA';
+        isRealisasi = true;
+        nominal = colPengeluaran;
+        rawOutflow += nominal;
+      } else {
+        return;
+      }
+
+      if (nominal === 0 && !isBunga && !isAdminBank) return;
 
       transactions.push({
         tanggal, outOfMonth, noBukti, koderek, tipeTransaksi, isRealisasi,
         sumberDana: defaultSumber,
-        uraian: maskPIIClient(line.replace(dateRegex, '').replace(rekRegex, '').slice(0, 140)),
+        uraian: maskPIIClient(joined.replace(dateRegex, '').replace(rekFullRegex, '').replace(rek15Regex, '').slice(0, 140)),
         nominal
       });
-    }
+    });
 
-    let saldoAkhirDoc = 0;
-    const lastPage = pages[pages.length - 1];
-    let closingText = lastPage ? lastPage.rawText : '';
-    if (lastPage && closingText.length < 80) {
-      statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Menjalankan OCR pada halaman penutup BKU...';
-      closingText = await runOcrOnPdfPage(lastPage.pageObj);
-    }
-    const saMatch = closingText.match(/Saldo\s+(?:Akhir|BKU)[^\d]*([\d.,]+)/i);
-    if (saMatch) saldoAkhirDoc = parseIndoNumber(saMatch[1]);
+    // Baca ringkasan penutup BKU (Saldo Buku Kas Umum, Saldo Bank, Saldo Kas Tunai)
+    const saMatch = fullText.match(/Saldo\s+(?:Buku\s+Kas\s+Umum|Akhir|BKU)[^\d]*([\d.,]+)/i);
+    const saldoAkhirDoc = saMatch ? parseIndoNumber(saMatch[1]) : 0;
+    const sbMatch = fullText.match(/Saldo\s+Bank[^\d]*([\d.,]+)/i);
+    const saldoBankDoc = sbMatch ? parseIndoNumber(sbMatch[1]) : 0;
+    const stMatch = fullText.match(/Saldo\s+Kas\s+Tunai[^\d]*([\d.,]+)/i);
+    const saldoTunaiDoc = stMatch ? parseIndoNumber(stMatch[1]) : 0;
 
     const pajakBelumDisetor = Math.max(0, pajakTerima - pajakSetor);
 
     STATE.bkuParsed = {
       docNpsn, transactions, rawOutflow, saldoAwal,
       totalPenerimaan: totalPenerimaan + totalBunga + pajakBelumDisetor,
-      totalAdminBank, saldoAkhirDoc
+      totalAdminBank, saldoAkhirDoc,
+      rawTextSample: allLines.slice(0, 120).join('\n')
     };
 
     document.getElementById('bku-saldo-awal').value = saldoAwal;
@@ -608,8 +762,20 @@ async function handleBkuFile(file) {
     document.getElementById('bku-admin-bank').value = totalAdminBank;
     document.getElementById('bku-saldo-akhir-doc').value = saldoAkhirDoc;
 
+    // Otomatis isi sisa tunai/bank ke sumber dana default jika 1 sumber
+    if (defaultSumber === 'BOSKIN') {
+      document.getElementById('bku-tunai-kin').value = saldoTunaiDoc;
+      document.getElementById('bku-bank-kin').value = saldoBankDoc;
+    } else {
+      document.getElementById('bku-tunai-reg').value = saldoTunaiDoc;
+      document.getElementById('bku-bank-reg').value = saldoBankDoc;
+    }
+
+    const debugEl = document.getElementById('bku-raw-debug');
+    if (debugEl) debugEl.textContent = STATE.bkuParsed.rawTextSample;
+
     renderBkuPreview();
-    statusEl.textContent = `Selesai membaca ${file.name} (${transactions.length} baris transaksi terdeteksi).`;
+    statusEl.textContent = `Selesai membaca ${file.name} (${transactions.length} baris transaksi terdeteksi${ocrUsed ? ' via OCR' : ''}).`;
   } catch (err) {
     statusEl.textContent = 'Gagal membaca BKU: ' + err.message;
     showToast('Gagal mem-parsing BKU: ' + err.message, 'error');
@@ -743,169 +909,3 @@ async function submitBku() {
   }
 }
 
-// ============================================================================
-// LANGKAH 3: PARSER SPTJM & VERIFIKASI
-// ============================================================================
-async function handleSptjmFile(file) {
-  if (!file) return;
-  const statusEl = document.getElementById('sptjm-file-status');
-  statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Membaca dokumen SPTJM (teks/OCR)...';
-
-  try {
-    let text = '';
-    if (file.type === 'application/pdf') {
-      const { pages } = await extractPdfLines(file);
-      text = pages.map(p => p.rawText).join('\n');
-      if (text.trim().length < 100 && pages.length > 0) {
-        statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> PDF terdeteksi sebagai pindaian. Menjalankan OCR Tesseract.js...';
-        text = await runOcrOnPdfPage(pages[0].pageObj);
-      }
-    } else {
-      statusEl.innerHTML = '<span class="spinner align-middle mr-2"></span> Menjalankan OCR pada gambar SPTJM...';
-      const res = await Tesseract.recognize(file, 'ind+eng');
-      text = res.data.text || '';
-    }
-
-    const extractNum = (regex) => {
-      const m = text.match(regex);
-      return m ? parseIndoNumber(m[1]) : 0;
-    };
-
-    document.getElementById('sptjm-saldo-awal').value = extractNum(/Saldo\s+Awal[^\d]*([\d.,]+)/i);
-    document.getElementById('sptjm-tahap1').value = extractNum(/Tahap\s*(?:I\b|1)[^\d]*([\d.,]+)/i);
-    document.getElementById('sptjm-tahap2').value = extractNum(/Tahap\s*(?:II\b|2)[^\d]*([\d.,]+)/i);
-    document.getElementById('sptjm-operasi').value = extractNum(/Belanja\s+Operasi[^\d]*([\d.,]+)/i);
-    document.getElementById('sptjm-modal').value = extractNum(/Belanja\s+Modal[^\d]*([\d.,]+)/i);
-    document.getElementById('sptjm-tunai').value = extractNum(/(?:Sisa\s+)?Kas\s+Tunai[^\d]*([\d.,]+)/i);
-    document.getElementById('sptjm-bank').value = extractNum(/(?:Sisa\s+)?(?:di\s+|Kas\s+)?Bank[^\d]*([\d.,]+)/i);
-
-    statusEl.textContent = `Pembacaan ${file.name} selesai. Silakan periksa & sesuaikan angka di bawah jika tertimpa cap/stempel.`;
-  } catch (err) {
-    statusEl.textContent = 'Gagal membaca SPTJM: ' + err.message;
-    showToast('Error OCR SPTJM: ' + err.message, 'error');
-  }
-}
-
-async function submitSptjm() {
-  const btn = document.getElementById('btn-verify-sptjm');
-  btn.disabled = true;
-  btn.textContent = 'Mencocokkan dengan GABUNGAN...';
-
-  const payload = {
-    tahun: document.getElementById('sptjm-tahun').value,
-    bulanIdx: Number(document.getElementById('sptjm-bulan').value),
-    saldoAwal: Number(document.getElementById('sptjm-saldo-awal').value || 0),
-    tahap1: Number(document.getElementById('sptjm-tahap1').value || 0),
-    tahap2: Number(document.getElementById('sptjm-tahap2').value || 0),
-    belanjaOperasi: Number(document.getElementById('sptjm-operasi').value || 0),
-    belanjaModal: Number(document.getElementById('sptjm-modal').value || 0),
-    sisaTunai: Number(document.getElementById('sptjm-tunai').value || 0),
-    sisaBank: Number(document.getElementById('sptjm-bank').value || 0)
-  };
-
-  try {
-    const res = await callGasApi('verifySptjm', { sessionUser: STATE.user, payload });
-    if (!res.success) return showToast(res.message, 'error');
-    showToast(res.message, res.status === 'Sama' ? 'success' : 'error');
-
-    document.getElementById('sptjm-result-card').classList.remove('hidden');
-    const badge = document.getElementById('sptjm-status-badge');
-    badge.className = 'badge ' + (res.status === 'Sama' ? 'badge-green' : 'badge-red');
-    badge.textContent = res.status;
-
-    const c = res.comparison;
-    const rows = [
-      ['Belanja Operasi (BBJ 5.1.02)', c.operasi],
-      ['Belanja Modal (BMA 5.2.02 + BML 5.2.05)', c.modal],
-      ['Sisa Kas Tunai', c.tunai],
-      ['Sisa di Bank', c.bank]
-    ];
-    document.getElementById('sptjm-diff-tbody').innerHTML = rows.map(([label, d]) => `
-      <tr>
-        <td class="font-medium">${label}</td>
-        <td class="num">${fmtRp(d.sptjm)}</td>
-        <td class="num">${fmtRp(d.bku)}</td>
-        <td class="num font-bold ${Math.abs(d.selisih) < 1 ? 'text-emerald-700' : 'text-red-700'}">${fmtRp(d.selisih)}</td>
-      </tr>`).join('');
-  } catch (err) {
-    showToast('Error: ' + err.message, 'error');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '🔍 Verifikasi & Cocokkan dengan Lembar GABUNGAN';
-  }
-}
-
-// ============================================================================
-// PANEL ADMIN CABANG DINAS
-// ============================================================================
-async function loadAdminData() {
-  try {
-    const res = await callGasApi('getAdminData', { sessionUser: STATE.user });
-    if (!res.success) return showToast(res.message, 'error');
-
-    const tbDraft = document.getElementById('admin-draft-tbody');
-    tbDraft.innerHTML = res.draftQueue.length === 0
-      ? '<tr><td colspan="7" class="text-center text-slate-400 py-4">Tidak ada LKK Draft menunggu persetujuan.</td></tr>'
-      : res.draftQueue.map(d => `
-        <tr>
-          <td class="font-mono">${d.npsn}</td>
-          <td class="font-semibold">${d.namaSekolah}</td>
-          <td><span class="badge badge-blue">${d.sumberDana}</span></td>
-          <td>${d.tahun}</td>
-          <td class="num">${d.jumlahRek}</td>
-          <td class="num font-semibold">${fmtRp(d.totalPagu)}</td>
-          <td><button onclick="approveDraft('${d.npsn}','${d.sumberDana}','${d.tahun}')" class="px-3 py-1 bg-emerald-700 text-white rounded text-xs font-semibold">Setujui Final</button></td>
-        </tr>`).join('');
-
-    document.getElementById('admin-rek-tbody').innerHTML = res.koderekList.map(r => `
-      <tr><td class="font-mono text-xs">${r.koderek}</td><td>${r.kodeBelanja}</td><td>${r.uraian}</td></tr>`).join('');
-
-    document.getElementById('admin-sek-tbody').innerHTML = res.sekolahList.map(s => `
-      <tr><td class="font-mono text-xs">${s.npsn}</td><td>${s.nama}</td><td>${s.jenjang}</td><td><span class="badge badge-slate">${s.role}</span></td></tr>`).join('');
-  } catch (err) {
-    showToast('Error: ' + err.message, 'error');
-  }
-}
-
-async function approveDraft(npsn, sumberDana, tahun) {
-  try {
-    const res = await callGasApi('approveDraftLkk', { sessionUser: STATE.user, npsn, sumberDana, tahun });
-    showToast(res.message, res.success ? 'success' : 'error');
-    if (res.success) loadAdminData();
-  } catch (err) { showToast(err.message, 'error'); }
-}
-
-async function addMasterKoderek() {
-  const item = {
-    koderek: document.getElementById('adm-rek-kode').value,
-    uraian: document.getElementById('adm-rek-uraian').value
-  };
-  try {
-    const res = await callGasApi('saveMasterKoderek', { sessionUser: STATE.user, item });
-    showToast(res.message, res.success ? 'success' : 'error');
-    if (res.success) {
-      document.getElementById('adm-rek-kode').value = '';
-      document.getElementById('adm-rek-uraian').value = '';
-      loadAdminData();
-    }
-  } catch (err) { showToast(err.message, 'error'); }
-}
-
-async function addSekolah() {
-  const item = {
-    npsn: document.getElementById('adm-sek-npsn').value,
-    nama: document.getElementById('adm-sek-nama').value,
-    jenjang: document.getElementById('adm-sek-jenjang').value,
-    role: document.getElementById('adm-sek-role').value,
-    pin: document.getElementById('adm-sek-pin').value
-  };
-  try {
-    const res = await callGasApi('saveSekolah', { sessionUser: STATE.user, item });
-    showToast(res.message, res.success ? 'success' : 'error');
-    if (res.success) {
-      document.getElementById('adm-sek-npsn').value = '';
-      document.getElementById('adm-sek-nama').value = '';
-      loadAdminData();
-    }
-  } catch (err) { showToast(err.message, 'error'); }
-}
